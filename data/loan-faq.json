@@ -1,0 +1,89 @@
+{
+  "lastUpdated": "2026-11-01",
+  "faqs": [
+    {
+      "id": "faq-loan-scope",
+      "category": "Eligibility & Scope",
+      "question": "What types of loans does Vehicle Financing Personal Agent support?",
+      "keywords": ["loan types", "auto loan", "new", "used", "refinance", "lease buyout", "mortgage", "personal loan", "scope"],
+      "answer": "Vehicle Financing Personal Agent specializes exclusively in auto financing: New Vehicle Purchases, Used Vehicle Purchases, Auto Loan Refinancing, and Lease Buyouts, for amounts between $2,000 and $150,000 across 36 to 84 month terms."
+    },
+    {
+      "id": "faq-dti-calculation",
+      "category": "Underwriting & DTI",
+      "question": "How is my Debt-to-Income (DTI) ratio calculated?",
+      "keywords": ["dti", "debt to income", "debt-to-income", "ratio", "calculate", "obligations", "monthly debt"],
+      "answer": "DTI is calculated by dividing your total recurring monthly debt obligations (rent or mortgage payment plus auto, student, and minimum credit card payments) by your gross monthly income (annual gross income plus additional annual income divided by 12). A DTI of 30% or below is considered Favorable, 30.1% to 43% is Moderate, and above 43% is Elevated."
+    },
+    {
+      "id": "faq-ltv-meaning",
+      "category": "Rates & Down Payment",
+      "question": "How does Loan-to-Value (LTV) affect my auto loan rate?",
+      "keywords": ["ltv", "loan to value", "loan-to-value", "down payment", "trade-in", "equity", "rate"],
+      "answer": "Loan-to-Value (LTV) compares your financed loan amount to the vehicle's purchase price or value. Keeping LTV at or below 80% (such as with a 20% down payment or trade-in equity) lowers lender risk, qualifies for a 0.25% indicative APR improvement, and helps prevent negative equity."
+    },
+    {
+      "id": "faq-new-vs-used-apr",
+      "category": "Rates & Terms",
+      "question": "What is the difference between new and used vehicle APRs?",
+      "keywords": ["new", "used", "apr", "interest rate", "difference", "rate", "rates"],
+      "answer": "New vehicle purchases typically carry lower indicative APRs (4.99% to 7.49%) because new cars have full factory warranties and predictable resale value. Used vehicle purchases generally range from 5.99% to 10.99% depending on vehicle age, mileage, loan term, LTV, and borrower DTI."
+    },
+    {
+      "id": "faq-credit-impact",
+      "category": "Credit & Application",
+      "question": "Does checking my indicative rate affect my credit score?",
+      "keywords": ["credit score", "soft pull", "hard pull", "inquiry", "affect credit", "pre-approval"],
+      "answer": "Calculating your indicative APR and estimated monthly payment during the application conversation does not impact your credit score. A formal hard credit inquiry only occurs after you sign and submit your completed application for final underwriting."
+    },
+    {
+      "id": "faq-fees-prepayment",
+      "category": "Fees & Payoff",
+      "question": "Are there any origination fees or prepayment penalties?",
+      "keywords": ["fees", "origination", "prepayment", "penalty", "early payoff", "extra payments"],
+      "answer": "No. Vehicle Financing Personal Agent charges $0 in application or origination fees and has zero prepayment penalties—you can pay extra toward principal or pay off your auto loan early at any time without fees."
+    },
+    {
+      "id": "faq-refinance-docs",
+      "category": "Documents",
+      "question": "What documents do I need to refinance my current car loan?",
+      "keywords": ["refinance", "documents", "payoff", "registration", "title", "10-day payoff"],
+      "answer": "For an Auto Loan Refinance, you need three required documents: (1) an unexpired Driver's License or Photo ID, (2) Proof of Income (last 30 days of pay stubs, W-2, or tax returns), and (3) your current vehicle registration plus a 10-day payoff statement from your existing lender. An Auto Insurance Binder is optional during intake but needed before funding."
+    },
+    {
+      "id": "faq-self-employed-docs",
+      "category": "Documents",
+      "question": "What documents should I upload if I am self-employed?",
+      "keywords": ["self-employed", "self employed", "contractor", "1099", "schedule c", "tax return", "income proof"],
+      "answer": "If you are self-employed or an independent contractor, upload your two most recent federal tax returns (Form 1040 with Schedule C) or 1099 statements in the Proof of Income slot, along with your Driver's License and Purchase Order or Payoff Quote."
+    },
+    {
+      "id": "faq-down-payment",
+      "category": "Rates & Down Payment",
+      "question": "How much down payment should I put toward a vehicle purchase?",
+      "keywords": ["down payment", "how much down", "cash down", "trade in", "trade-in"],
+      "answer": "Putting at least 10% to 20% down (in cash, trade-in equity, or a combination) is recommended for vehicle purchases. A 20% down payment keeps your LTV at 80% or below, reduces total interest paid, and lowers your monthly payment."
+    },
+    {
+      "id": "faq-insurance-requirements",
+      "category": "Insurance & Funding",
+      "question": "Do I need comprehensive and collision auto insurance?",
+      "keywords": ["insurance", "comprehensive", "collision", "binder", "gap", "deductible"],
+      "answer": "Yes, financed vehicles require active comprehensive and collision coverage listing the lender as loss payee prior to final funding. You can optionally upload your Auto Insurance Binder right now or provide it after conditional approval."
+    },
+    {
+      "id": "faq-apr-vs-interest",
+      "category": "Rates & Terms",
+      "question": "What is the difference between APR and interest rate on an auto loan?",
+      "keywords": ["apr", "interest rate", "annual percentage rate", "difference"],
+      "answer": "The interest rate is the base cost of borrowing your principal, while APR (Annual Percentage Rate) reflects the total yearly cost including lender fees. Because Vehicle Financing Personal Agent charges $0 in origination fees, your indicative APR closely tracks your base interest rate."
+    },
+    {
+      "id": "faq-after-submission",
+      "category": "Submission & Timeline",
+      "question": "What happens after I submit my auto loan application?",
+      "keywords": ["submit", "after submit", "timeline", "how long", "underwriting", "decision", "funding"],
+      "answer": "Once you sign and submit your completed application, you receive a confirmation code immediately. Underwriting reviews your verified profile and documents and sends a credit decision to your email within 1 business day."
+    }
+  ]
+}

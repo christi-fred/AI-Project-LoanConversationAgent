@@ -1,0 +1,133 @@
+{
+  "programName": "Vehicle Financing Personal Agent Auto Loan Program",
+  "lastUpdated": "2026-11-01",
+  "currency": "USD",
+  "loanLimits": {
+    "minAmount": 2000,
+    "maxAmount": 150000,
+    "supportedTermsMonths": [36, 48, 60, 72, 84]
+  },
+  "feesAndPolicies": {
+    "originationFee": 0,
+    "applicationFee": 0,
+    "prepaymentPenalty": 0,
+    "creditCheckForPreApprovalEstimate": "Soft inquiry only for indicative rate estimate; hard credit inquiry occurs only after formal underwriting submission.",
+    "autopayDiscountPercent": 0.25,
+    "underwritingTurnaround": "Within 1 business day after all 4 sections and 3 required documents are verified."
+  },
+  "loanTypes": [
+    {
+      "id": "new_vehicle_purchase",
+      "name": "New Vehicle Purchase",
+      "description": "Financing for brand-new, untitled current or prior model-year vehicles purchased from a franchised dealership.",
+      "typicalTermsMonths": [36, 48, 60, 72, 84],
+      "baseIndicativeApr": 5.79,
+      "indicativeAprRange": "4.99% – 7.49%",
+      "maxVehicleAgeYears": 1,
+      "maxMileage": 5000,
+      "maxLtvPercent": 115,
+      "recommendedDownPaymentPercent": 10
+    },
+    {
+      "id": "auto_loan_refinance",
+      "name": "Auto Loan Refinance",
+      "description": "Replacing an existing auto loan with a new fixed-rate loan to lower your APR or adjust monthly payments.",
+      "typicalTermsMonths": [36, 48, 60, 72],
+      "baseIndicativeApr": 6.19,
+      "indicativeAprRange": "5.49% – 8.29%",
+      "maxVehicleAgeYears": 10,
+      "maxMileage": 120000,
+      "maxLtvPercent": 120,
+      "recommendedDownPaymentPercent": 0
+    },
+    {
+      "id": "used_vehicle_purchase",
+      "name": "Used Vehicle Purchase",
+      "description": "Financing for pre-owned vehicles purchased from a dealership or qualifying private party.",
+      "typicalTermsMonths": [36, 48, 60, 72],
+      "baseIndicativeApr": 6.69,
+      "indicativeAprRange": "5.99% – 10.99%",
+      "maxVehicleAgeYears": 10,
+      "maxMileage": 120000,
+      "maxLtvPercent": 110,
+      "recommendedDownPaymentPercent": 10
+    },
+    {
+      "id": "lease_buyout",
+      "name": "Lease Buyout",
+      "description": "Financing the residual purchase price and buyout fees at or before the end of an active vehicle lease.",
+      "typicalTermsMonths": [36, 48, 60, 72],
+      "baseIndicativeApr": 6.49,
+      "indicativeAprRange": "5.99% – 9.99%",
+      "maxVehicleAgeYears": 6,
+      "maxMileage": 90000,
+      "maxLtvPercent": 115,
+      "recommendedDownPaymentPercent": 0
+    }
+  ],
+  "dtiGuidelines": [
+    {
+      "tier": "Favorable",
+      "rangeLabel": "Up to 30%",
+      "maxDtiPercent": 30,
+      "aprAdjustmentPercent": -0.35,
+      "notes": "Strong debt capacity; typically qualifies for preferred rate tiers."
+    },
+    {
+      "tier": "Moderate",
+      "rangeLabel": "30.1% – 43%",
+      "maxDtiPercent": 43,
+      "aprAdjustmentPercent": 0.0,
+      "notes": "Standard underwriting range for most auto loan approvals."
+    },
+    {
+      "tier": "Elevated",
+      "rangeLabel": "Above 43%",
+      "maxDtiPercent": 100,
+      "aprAdjustmentPercent": 1.1,
+      "notes": "Higher monthly obligations relative to income; adding a down payment or choosing a longer term may help."
+    }
+  ],
+  "ltvGuidelines": {
+    "formula": "(Financed Loan Amount / Vehicle Price or Value) * 100",
+    "preferredMaxPercent": 80,
+    "preferredAprAdjustmentPercent": -0.25,
+    "highLtvThresholdPercent": 105,
+    "highLtvAprAdjustmentPercent": 0.75,
+    "notes": "Putting 10%–20% down or applying trade-in equity lowers LTV, reduces monthly payments, and helps prevent negative equity."
+  },
+  "requiredDocuments": [
+    {
+      "docType": "government_id",
+      "label": "Driver's License or Photo ID",
+      "required": true,
+      "acceptedFormats": ["PDF", "PNG", "JPG", "WEBP", "TXT"],
+      "maxSizeMb": 10,
+      "requirements": "Unexpired state-issued driver's license or government photo ID matching applicant full name and date of birth."
+    },
+    {
+      "docType": "proof_of_income",
+      "label": "Proof of Income",
+      "required": true,
+      "acceptedFormats": ["PDF", "PNG", "JPG", "WEBP", "TXT"],
+      "maxSizeMb": 10,
+      "requirements": "Most recent 30 days of pay stubs, W-2, or two most recent federal tax returns (1040 / Schedule C) for self-employed borrowers."
+    },
+    {
+      "docType": "vehicle_purchase_agreement",
+      "label": "Purchase Order or Payoff Quote",
+      "required": true,
+      "acceptedFormats": ["PDF", "PNG", "JPG", "WEBP", "TXT"],
+      "maxSizeMb": 10,
+      "requirements": "Dealer buyer's order or signed bill of sale for purchases; current vehicle registration and 10-day payoff quote for refinance or lease buyout."
+    },
+    {
+      "docType": "auto_insurance",
+      "label": "Auto Insurance Binder",
+      "required": false,
+      "acceptedFormats": ["PDF", "PNG", "JPG", "WEBP", "TXT"],
+      "maxSizeMb": 10,
+      "requirements": "Declarations page or binder confirming active comprehensive and collision coverage listing the financed vehicle."
+    }
+  ]
+}
