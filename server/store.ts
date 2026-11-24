@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Response } from 'express';
 import type {
   CalculatedMetrics,
@@ -6,12 +8,128 @@ import type {
   DocumentStatus,
   DocumentType,
   LoanApplication,
+  LoanApplicationSummary,
   LoanDocument,
   StreamEvent,
 } from '../src/types/loan.ts';
 
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const APPLICATIONS_FILE = path.join(DATA_DIR, 'applications.json');
+
 const applications = new Map<string, LoanApplication>();
 const sseClients = new Map<string, Set<Response>>();
+
+export function hasApplicationActivity(app: LoanApplication): boolean {
+  if (app.status !== 'draft') return true;
+  if (app.metrics.completionPercent > 0) return true;
+  if (app.messages.some((m) => m.role === 'user')) return true;
+  if (Object.values(app.documents).some((d) => d.status !== 'not_uploaded')) {
+    return true;
+  }
+  if (
+    app.underwriting ||
+    app.creditApproval ||
+    app.compliance ||
+    app.signatureName ||
+    app.submittedAt ||
+    app.submissionConfirmationCode
+  ) {
+    return true;
+  }
+
+  const { personal, employment, income, loan } = app;
+  const hasPersonal =
+    Boolean(
+      personal.fullName.trim() ||
+        personal.email.trim() ||
+        personal.phone.trim() ||
+        personal.dateOfBirth.trim() ||
+        personal.address.trim() ||
+        personal.cityStateZip.trim() ||
+        personal.ssnLast4.trim()
+    ) ||
+    (personal.citizenshipStatus.trim() !== '' &&
+      personal.citizenshipStatus.trim() !== 'U.S. Citizen');
+
+  const hasEmployment = Boolean(
+    employment.employmentStatus.trim() ||
+      employment.employerName.trim() ||
+      employment.jobTitle.trim() ||
+      employment.industry.trim() ||
+      employment.workEmail.trim() ||
+      employment.yearsAtEmployer !== null
+  );
+
+  const hasIncome = Boolean(
+    income.annualGrossIncome !== null ||
+      income.additionalAnnualIncome !== null ||
+      income.monthlyHousingPayment !== null ||
+      income.monthlyDebtObligations !== null ||
+      income.housingStatus.trim()
+  );
+
+  const hasLoan = Boolean(
+    loan.loanPurpose.trim() ||
+      loan.vehicleYear !== null ||
+      loan.vehicleMake.trim() ||
+      loan.vehicleModel.trim() ||
+      loan.vehicleMileage !== null ||
+      loan.vehiclePrice !== null ||
+      loan.downPayment !== null ||
+      loan.requestedAmount !== null ||
+      loan.termMonths !== null ||
+      (loan.preferredPaymentDay !== null && loan.preferredPaymentDay !== 1)
+  );
+
+  return hasPersonal || hasEmployment || hasIncome || hasLoan;
+}
+
+function persistApplicationsToDisk(): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const records = Array.from(applications.values()).filter(hasApplicationActivity);
+    const tmpFile = `${APPLICATIONS_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(records, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, APPLICATIONS_FILE);
+  } catch (err) {
+    console.error('Failed to persist applications to disk:', err);
+  }
+}
+
+function loadApplicationsFromDisk(): void {
+  try {
+    if (!fs.existsSync(APPLICATIONS_FILE)) return;
+    const raw = fs.readFileSync(APPLICATIONS_FILE, 'utf-8').trim();
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as LoanApplication[];
+    if (!Array.isArray(parsed)) return;
+
+    for (const app of parsed) {
+      if (!app || typeof app.id !== 'string') continue;
+      // Recover any interrupted in-flight upload states after a server restart
+      for (const doc of Object.values(app.documents ?? {})) {
+        if (
+          doc.status === 'uploading' ||
+          doc.status === 'scanning' ||
+          doc.status === 'analyzing'
+        ) {
+          doc.status = 'needs_review';
+          doc.progressPercent = 100;
+          doc.verificationNote =
+            'Upload was interrupted by a server restart. Please re-upload this document.';
+        }
+      }
+      const prevUpdatedAt = app.updatedAt;
+      recalculateMetrics(app);
+      if (prevUpdatedAt) {
+        app.updatedAt = prevUpdatedAt;
+      }
+      applications.set(app.id, app);
+    }
+  } catch (err) {
+    console.error('Failed to load applications from disk:', err);
+  }
+}
 
 function createInitialDocuments(): Record<DocumentType, LoanDocument> {
   return {
@@ -28,7 +146,8 @@ function createInitialDocuments(): Record<DocumentType, LoanDocument> {
       id: crypto.randomUUID(),
       docType: 'proof_of_income',
       label: 'Proof of Income',
-      description: 'Most recent 30 days of pay stubs, W-2, or tax return.',
+      description:
+        'Most recent 30 days of pay stubs, W-2, or tax return (TXT, DOC, DOCX, or PDF).',
       required: true,
       status: 'not_uploaded',
       progressPercent: 0,
@@ -257,7 +376,7 @@ export function recalculateMetrics(app: LoanApplication): LoanApplication {
   }
 
   let nextStatus = app.status;
-  if (app.status !== 'submitted') {
+  if (app.status !== 'submitted' && app.status !== 'abandoned') {
     if (readyToSubmit) {
       nextStatus = 'ready_to_submit';
     } else if (personalComplete && employmentComplete && incomeComplete && loanComplete) {
@@ -382,9 +501,235 @@ export function getApplication(id: string): LoanApplication | undefined {
   return applications.get(id);
 }
 
+export function getAllApplications(): LoanApplication[] {
+  return Array.from(applications.values());
+}
+
+export function toApplicationSummary(app: LoanApplication): LoanApplicationSummary {
+  const vehicleLabel = [
+    app.loan.vehicleYear,
+    app.loan.vehicleMake,
+    app.loan.vehicleModel,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  return {
+    id: app.id,
+    referenceCode: app.referenceCode,
+    status: app.status,
+    underwritingStatus: app.underwriting?.status,
+    underwritingDecisionLabel: app.underwriting?.decisionLabel,
+    creditApprovalStatus: app.creditApproval?.status,
+    creditApprovalLabel: app.creditApproval?.decisionLabel,
+    complianceStatus: app.compliance?.status,
+    complianceLabel: app.compliance?.statusLabel,
+    isComplete: app.status === 'submitted',
+    createdAt: app.createdAt,
+    updatedAt: app.updatedAt,
+    submittedAt: app.submittedAt,
+    submissionConfirmationCode: app.submissionConfirmationCode,
+    applicantName: app.personal.fullName.trim(),
+    applicantEmail: app.personal.email.trim(),
+    loanPurpose: app.loan.loanPurpose.trim(),
+    vehicleLabel,
+    requestedAmount: app.loan.requestedAmount,
+    termMonths: app.loan.termMonths,
+    completionPercent: app.metrics.completionPercent,
+    requiredDocsVerifiedCount: app.metrics.requiredDocsVerifiedCount,
+    requiredDocsTotalCount: app.metrics.requiredDocsTotalCount,
+    messageCount: app.messages.filter((m) => m.role === 'user').length,
+  };
+}
+
+export function listApplicationSummaries(options?: {
+  filter?: 'all' | 'complete' | 'incomplete';
+  query?: string;
+}): {
+  applications: LoanApplicationSummary[];
+  counts: { total: number; complete: number; incomplete: number };
+} {
+  const allSaved = Array.from(applications.values())
+    .filter(hasApplicationActivity)
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+    .map(toApplicationSummary);
+
+  const completeCount = allSaved.filter((a) => a.isComplete).length;
+  const incompleteCount = allSaved.length - completeCount;
+
+  const filter = options?.filter ?? 'all';
+  const query = (options?.query ?? '').trim().toLowerCase();
+
+  let filtered = allSaved;
+  if (filter === 'complete') {
+    filtered = filtered.filter((a) => a.isComplete);
+  } else if (filter === 'incomplete') {
+    filtered = filtered.filter((a) => !a.isComplete);
+  }
+
+  if (query) {
+    filtered = filtered.filter(
+      (a) =>
+        a.referenceCode.toLowerCase().includes(query) ||
+        a.applicantName.toLowerCase().includes(query) ||
+        a.applicantEmail.toLowerCase().includes(query) ||
+        a.vehicleLabel.toLowerCase().includes(query) ||
+        a.loanPurpose.toLowerCase().includes(query) ||
+        (a.submissionConfirmationCode?.toLowerCase().includes(query) ?? false)
+    );
+  }
+
+  return {
+    applications: filtered,
+    counts: {
+      total: allSaved.length,
+      complete: completeCount,
+      incomplete: incompleteCount,
+    },
+  };
+}
+
+export function markApplicationAbandoned(id: string): LoanApplication | undefined {
+  const app = applications.get(id);
+  if (!app) return undefined;
+  if (app.status === 'submitted' || app.status === 'abandoned') {
+    return app;
+  }
+  const hasUserInteraction = hasApplicationActivity(app);
+  if (!hasUserInteraction) {
+    return app;
+  }
+  app.status = 'abandoned';
+  app.updatedAt = new Date().toISOString();
+  applications.set(id, app);
+  persistApplicationsToDisk();
+  emitEvent(id, { type: 'application_sync', application: app });
+  return app;
+}
+
+export function resumeApplication(id: string): LoanApplication | undefined {
+  const app = applications.get(id);
+  if (!app) return undefined;
+  if (app.status === 'abandoned') {
+    app.status = 'collecting_details';
+    recalculateMetrics(app);
+    applications.set(id, app);
+    persistApplicationsToDisk();
+    emitEvent(id, { type: 'application_sync', application: app });
+  }
+  return app;
+}
+
+export function unsubmitApplication(id: string): LoanApplication | undefined {
+  const app = applications.get(id);
+  if (!app) return undefined;
+  if (app.status !== 'submitted') {
+    return app;
+  }
+
+  app.status = 'collecting_details';
+  delete app.submittedAt;
+  delete app.submissionConfirmationCode;
+  delete app.signatureName;
+
+  app.messages.push({
+    id: crypto.randomUUID(),
+    role: 'assistant',
+    text: `Your application (${app.referenceCode}) has been reopened as an unsubmitted draft. All of your entered details, uploaded documents, and conversation history remain saved so you can update anything and submit again whenever you are ready.`,
+    timestamp: new Date().toISOString(),
+  });
+
+  recalculateMetrics(app);
+  applications.set(id, app);
+  persistApplicationsToDisk();
+  emitEvent(id, { type: 'application_sync', application: app });
+  return app;
+}
+
+export function restoreApplications(incomingApps: LoanApplication[]): number {
+  let restoredCount = 0;
+
+  for (const incoming of incomingApps) {
+    if (
+      !incoming ||
+      typeof incoming.id !== 'string' ||
+      typeof incoming.referenceCode !== 'string' ||
+      !incoming.personal ||
+      !incoming.employment ||
+      !incoming.income ||
+      !incoming.loan
+    ) {
+      continue;
+    }
+
+    const existing = applications.get(incoming.id);
+    if (existing) {
+      const existingTime = Date.parse(existing.updatedAt || '0') || 0;
+      const incomingTime = Date.parse(incoming.updatedAt || '0') || 0;
+      if (incomingTime <= existingTime) {
+        continue;
+      }
+    }
+
+    const defaultDocs = createInitialDocuments();
+    const mergedDocs = { ...defaultDocs };
+    for (const key of Object.keys(defaultDocs) as DocumentType[]) {
+      const incomingDoc = incoming.documents?.[key];
+      if (incomingDoc) {
+        const docCopy = { ...defaultDocs[key], ...incomingDoc };
+        if (
+          docCopy.status === 'uploading' ||
+          docCopy.status === 'scanning' ||
+          docCopy.status === 'analyzing'
+        ) {
+          docCopy.status = 'needs_review';
+          docCopy.progressPercent = 100;
+          docCopy.verificationNote =
+            'Upload was interrupted before verification finished. Please re-upload this document.';
+        }
+        mergedDocs[key] = docCopy;
+      }
+    }
+
+    const normalized: LoanApplication = {
+      ...incoming,
+      documents: mergedDocs,
+      messages: Array.isArray(incoming.messages) ? [...incoming.messages] : [],
+    };
+
+    if (!hasApplicationActivity(normalized)) {
+      continue;
+    }
+
+    const prevUpdatedAt = normalized.updatedAt;
+    recalculateMetrics(normalized);
+    if (prevUpdatedAt) {
+      normalized.updatedAt = prevUpdatedAt;
+    }
+
+    applications.set(normalized.id, normalized);
+    restoredCount += 1;
+  }
+
+  if (restoredCount > 0) {
+    persistApplicationsToDisk();
+  }
+
+  return restoredCount;
+}
+
+export function deleteApplication(id: string): boolean {
+  const existed = applications.delete(id);
+  if (existed) {
+    persistApplicationsToDisk();
+  }
+  return existed;
+}
+
 export function saveApplication(app: LoanApplication): LoanApplication {
   recalculateMetrics(app);
   applications.set(app.id, app);
+  persistApplicationsToDisk();
   emitEvent(app.id, { type: 'application_sync', application: app });
   return app;
 }
@@ -416,6 +761,19 @@ export function emitEvent(appId: string, event: StreamEvent): void {
       res.write(payload);
     } catch {
       set.delete(res);
+    }
+  }
+}
+
+export function broadcastToAllClients(event: StreamEvent): void {
+  const payload = `data: ${JSON.stringify(event)}\n\n`;
+  for (const set of sseClients.values()) {
+    for (const res of set) {
+      try {
+        res.write(payload);
+      } catch {
+        set.delete(res);
+      }
     }
   }
 }
@@ -453,6 +811,7 @@ export function updateDocumentStatus(
 
   recalculateMetrics(app);
   applications.set(appId, app);
+  persistApplicationsToDisk();
 
   emitEvent(appId, {
     type: 'document_progress',
@@ -467,3 +826,5 @@ export function updateDocumentStatus(
 
   return app;
 }
+
+loadApplicationsFromDisk();

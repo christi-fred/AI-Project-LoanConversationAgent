@@ -6,7 +6,10 @@ export type WorkspaceTab = 'application' | 'documents' | 'submit';
 interface TopBarProps {
   activeTab: WorkspaceTab;
   onSelectTab: (tab: WorkspaceTab) => void;
+  onOpenApplications: () => void;
+  savedAppsCount: number;
   onOpenGuide: () => void;
+  onOpenEvaluations: () => void;
   onNewApplication: () => void;
   isCreatingNew: boolean;
 }
@@ -14,12 +17,15 @@ interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({
   activeTab,
   onSelectTab,
+  onOpenApplications,
+  savedAppsCount,
   onOpenGuide,
+  onOpenEvaluations,
   onNewApplication,
   isCreatingNew,
 }) => {
   return (
-    <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-8 shrink-0">
+    <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between gap-6 shrink-0">
       {/* Zone 1: Single-element Brand Wordmark */}
       <a
         href="#top"
@@ -35,7 +41,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       {/* Zone 2: Concise single-line navigation links */}
       <nav
         aria-label="Primary workspace navigation"
-        className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600"
+        className="hidden lg:flex items-center gap-5 text-sm font-medium text-slate-600"
       >
         <button
           type="button"
@@ -72,10 +78,24 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
         <button
           type="button"
+          onClick={onOpenApplications}
+          className="py-1 border-b-2 border-transparent hover:text-slate-900 hover:border-slate-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer font-medium"
+        >
+          Saved Apps{savedAppsCount > 0 ? ` (${savedAppsCount})` : ''}
+        </button>
+        <button
+          type="button"
           onClick={onOpenGuide}
           className="py-1 border-b-2 border-transparent hover:text-slate-900 hover:border-slate-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           Borrowing Guide
+        </button>
+        <button
+          type="button"
+          onClick={onOpenEvaluations}
+          className="py-1 border-b-2 border-transparent hover:text-slate-900 hover:border-slate-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          Eval Metrics
         </button>
       </nav>
 

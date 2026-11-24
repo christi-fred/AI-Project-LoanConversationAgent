@@ -16,6 +16,7 @@ interface ChatWorkspaceProps {
   isSending: boolean;
   chatError: string | null;
   onSendMessage: (text: string) => void;
+  onRetryLastMessage?: () => void;
   onUploadDocument: (docType: DocumentType, file: File) => void;
   onSelectTab: (tab: WorkspaceTab) => void;
 }
@@ -32,6 +33,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   isSending,
   chatError,
   onSendMessage,
+  onRetryLastMessage,
   onUploadDocument,
   onSelectTab,
 }) => {
@@ -62,10 +64,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     }
   };
 
+  const getAcceptForDocType = (docType: DocumentType) =>
+    docType === 'proof_of_income'
+      ? '.txt,.doc,.docx,.pdf,text/plain,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf'
+      : '.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.txt,.csv';
+
   const triggerFilePickerFor = (docType: DocumentType) => {
     setPendingAttachDocType(docType);
     setAttachMenuOpen(false);
-    hiddenFileInputRef.current?.click();
+    if (hiddenFileInputRef.current) {
+      hiddenFileInputRef.current.accept = getAcceptForDocType(docType);
+      hiddenFileInputRef.current.click();
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -261,10 +271,22 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           {chatError && (
             <div
               role="alert"
-              className="bg-red-50 border border-red-200 text-red-800 rounded-xl px-4 py-3 text-sm flex items-start gap-2.5"
+              className="bg-red-50 border border-red-200 text-red-800 rounded-xl px-4 py-3 text-sm flex items-start justify-between gap-3"
             >
-              <AlertTriangle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
-              <div>{chatError}</div>
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
+                <div>{chatError}</div>
+              </div>
+              {onRetryLastMessage && (
+                <button
+                  type="button"
+                  disabled={isSending}
+                  onClick={onRetryLastMessage}
+                  className="px-3 py-1 text-xs font-semibold text-[#DC2626] bg-white border border-red-200 hover:bg-red-100/50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           )}
 
@@ -276,7 +298,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       <input
         ref={hiddenFileInputRef}
         type="file"
-        accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv"
+        accept={getAcceptForDocType(pendingAttachDocType)}
         onChange={handleFileChange}
         className="hidden"
         aria-label="Upload loan document"

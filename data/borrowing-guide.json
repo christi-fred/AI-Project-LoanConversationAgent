@@ -101,7 +101,7 @@
       "docType": "government_id",
       "label": "Driver's License or Photo ID",
       "required": true,
-      "acceptedFormats": ["PDF", "PNG", "JPG", "WEBP", "TXT"],
+      "acceptedFormats": ["PDF", "DOC", "DOCX", "PNG", "JPG", "WEBP", "TXT"],
       "maxSizeMb": 10,
       "requirements": "Unexpired state-issued driver's license or government photo ID matching applicant full name and date of birth."
     },
@@ -109,15 +109,15 @@
       "docType": "proof_of_income",
       "label": "Proof of Income",
       "required": true,
-      "acceptedFormats": ["PDF", "PNG", "JPG", "WEBP", "TXT"],
+      "acceptedFormats": ["TXT", "DOC", "DOCX", "PDF"],
       "maxSizeMb": 10,
-      "requirements": "Most recent 30 days of pay stubs, W-2, or two most recent federal tax returns (1040 / Schedule C) for self-employed borrowers."
+      "requirements": "Most recent 30 days of pay stubs, W-2, or two most recent federal tax returns (1040 / Schedule C) for self-employed borrowers (accepted formats: TXT, DOC, DOCX, or PDF)."
     },
     {
       "docType": "vehicle_purchase_agreement",
       "label": "Purchase Order or Payoff Quote",
       "required": true,
-      "acceptedFormats": ["PDF", "PNG", "JPG", "WEBP", "TXT"],
+      "acceptedFormats": ["PDF", "DOC", "DOCX", "PNG", "JPG", "WEBP", "TXT"],
       "maxSizeMb": 10,
       "requirements": "Dealer buyer's order or signed bill of sale for purchases; current vehicle registration and 10-day payoff quote for refinance or lease buyout."
     },
@@ -125,7 +125,7 @@
       "docType": "auto_insurance",
       "label": "Auto Insurance Binder",
       "required": false,
-      "acceptedFormats": ["PDF", "PNG", "JPG", "WEBP", "TXT"],
+      "acceptedFormats": ["PDF", "DOC", "DOCX", "PNG", "JPG", "WEBP", "TXT"],
       "maxSizeMb": 10,
       "requirements": "Declarations page or binder confirming active comprehensive and collision coverage listing the financed vehicle."
     }

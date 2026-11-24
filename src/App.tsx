@@ -3,32 +3,84 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
-import type { DocumentType, LoanApplication, StreamEvent } from './types/loan';
+import type {
+  DocumentType,
+  EvaluationMetricsSummary,
+  LoanApplication,
+  LoanApplicationSummary,
+  StreamEvent,
+} from './types/loan';
 import { TopBar, type WorkspaceTab } from './components/TopBar';
 import { ProgressSidebar } from './components/ProgressSidebar';
 import { ChatWorkspace } from './components/ChatWorkspace';
-import { ApplicationRecordTab } from './components/ApplicationRecordTab';
+import {
+  ApplicationRecordTab,
+  type ApplicationFormPatch,
+} from './components/ApplicationRecordTab';
 import { DocumentVaultTab } from './components/DocumentVaultTab';
 import { SubmitReviewTab } from './components/SubmitReviewTab';
 import { BorrowingGuideDrawer } from './components/BorrowingGuideDrawer';
+import { EvaluationDrawer } from './components/EvaluationDrawer';
+import { ApplicationsDrawer } from './components/ApplicationsDrawer';
+import {
+  clearSavedActiveAppId,
+  getLocalApplicationById,
+  getSavedActiveAppId,
+  hasLocalApplicationActivity,
+  loadLocalApplications,
+  removeLocalApplication,
+  saveLocalApplication,
+  setSavedActiveAppId,
+} from './utils/applicationStorage';
 
-const SESSION_STORAGE_KEY = 'meridian_loan_app_id';
+function mergeDraftIntoApplication(
+  app: LoanApplication,
+  draft: ApplicationFormPatch
+): LoanApplication {
+  const hasDraft = Boolean(
+    (draft.personal && Object.keys(draft.personal).length > 0) ||
+      (draft.employment && Object.keys(draft.employment).length > 0) ||
+      (draft.income && Object.keys(draft.income).length > 0) ||
+      (draft.loan && Object.keys(draft.loan).length > 0)
+  );
+  if (!hasDraft || app.status === 'submitted') return app;
 
-function safeGetSessionId(): string | null {
-  try {
-    return window.sessionStorage.getItem(SESSION_STORAGE_KEY);
-  } catch {
-    return null;
-  }
+  return {
+    ...app,
+    updatedAt: new Date().toISOString(),
+    personal: draft.personal ? { ...app.personal, ...draft.personal } : app.personal,
+    employment: draft.employment
+      ? { ...app.employment, ...draft.employment }
+      : app.employment,
+    income: draft.income ? { ...app.income, ...draft.income } : app.income,
+    loan: draft.loan ? { ...app.loan, ...draft.loan } : app.loan,
+  };
 }
 
-function safeSetSessionId(id: string): void {
+async function safeReadJson<T>(res: Response): Promise<T> {
+  const raw = await res.text();
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {} as T;
+  }
+  if (trimmed.startsWith('<')) {
+    if (res.status === 413) {
+      throw new Error(
+        'The uploaded file is too large for the server. Please upload a file under 10 MB.'
+      );
+    }
+    throw new Error(
+      `The server returned an unexpected non-JSON response (HTTP ${res.status}). Please refresh and try again.`
+    );
+  }
   try {
-    window.sessionStorage.setItem(SESSION_STORAGE_KEY, id);
+    return JSON.parse(trimmed) as T;
   } catch {
-    // Ignore storage restrictions in embedded iframes
+    throw new Error(
+      `Unable to parse server response (HTTP ${res.status}). Please try again.`
+    );
   }
 }
 
@@ -46,49 +98,268 @@ export default function App() {
 
   const [isSending, setIsSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [lastFailedMessage, setLastFailedMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isUnsubmitting, setIsUnsubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isUnderwriting, setIsUnderwriting] = useState(false);
+  const [underwritingError, setUnderwritingError] = useState<string | null>(
+    null
+  );
+  const [isCreditApproving, setIsCreditApproving] = useState(false);
+  const [creditApprovalError, setCreditApprovalError] = useState<string | null>(
+    null
+  );
+  const [isComplianceRunning, setIsComplianceRunning] = useState(false);
+  const [complianceError, setComplianceError] = useState<string | null>(null);
+  const [isRunningDecisionPipeline, setIsRunningDecisionPipeline] =
+    useState(false);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
+  const [isEvalOpen, setIsEvalOpen] = useState(false);
+  const [evalSummary, setEvalSummary] = useState<EvaluationMetricsSummary | null>(
+    null
+  );
+  const [isEvalLoading, setIsEvalLoading] = useState(false);
+  const [isAppsOpen, setIsAppsOpen] = useState(false);
+  const [savedApplications, setSavedApplications] = useState<
+    LoanApplicationSummary[]
+  >([]);
+  const [savedCounts, setSavedCounts] = useState({
+    total: 0,
+    complete: 0,
+    incomplete: 0,
+  });
+  const [isAppsLoading, setIsAppsLoading] = useState(false);
 
-  const initSession = useCallback(async (forceNew = false) => {
-    setLoading(true);
-    setInitError(null);
-    setChatError(null);
-    setSubmitError(null);
+  const latestApplicationRef = useRef<LoanApplication | null>(null);
+  const pendingDraftRef = useRef<ApplicationFormPatch>({});
 
-    try {
-      const existingId = !forceNew ? safeGetSessionId() : null;
+  useEffect(() => {
+    latestApplicationRef.current = application;
+    if (application) {
+      setSavedActiveAppId(application.id);
+      saveLocalApplication(application);
+    }
+  }, [application]);
 
-      if (existingId) {
-        const res = await fetch(`/api/applications/${existingId}`);
-        if (res.ok) {
-          const data = (await res.json()) as { application: LoanApplication };
-          setApplication(data.application);
-          setLoading(false);
-          return;
-        }
+  const flushSessionToStorageAndServer = useCallback((useKeepalive = false) => {
+    const current = latestApplicationRef.current;
+    if (!current) return;
+
+    const draft = pendingDraftRef.current;
+    const merged = mergeDraftIntoApplication(current, draft);
+    if (!hasLocalApplicationActivity(merged)) return;
+
+    setSavedActiveAppId(merged.id);
+    saveLocalApplication(merged);
+
+    if (useKeepalive) {
+      try {
+        void fetch(`/api/applications/${merged.id}/save`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...draft,
+            application: merged,
+          }),
+          keepalive: true,
+        });
+      } catch {
+        // Ignore network errors during page unload
       }
-
-      const createRes = await fetch('/api/applications', { method: 'POST' });
-      if (!createRes.ok) {
-        throw new Error('Could not start a new loan application session.');
-      }
-      const created = (await createRes.json()) as { application: LoanApplication };
-      safeSetSessionId(created.application.id);
-      setApplication(created.application);
-    } catch (err) {
-      setInitError(
-        err instanceof Error ? err.message : 'Unable to connect to the server.'
-      );
-    } finally {
-      setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void initSession(false);
-  }, [initSession]);
+    const handlePageHide = () => {
+      flushSessionToStorageAndServer(true);
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushSessionToStorageAndServer(true);
+      }
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [flushSessionToStorageAndServer]);
+
+  const fetchApplications = useCallback(async () => {
+    setIsAppsLoading(true);
+    try {
+      const res = await fetch('/api/applications');
+      if (res.ok) {
+        const data = await safeReadJson<{
+          applications: LoanApplicationSummary[];
+          counts: { total: number; complete: number; incomplete: number };
+        }>(res);
+        setSavedApplications(data.applications ?? []);
+        if (data.counts) {
+          setSavedCounts(data.counts);
+        }
+      }
+    } catch {
+      // Ignore transient network errors
+    } finally {
+      setIsAppsLoading(false);
+    }
+  }, []);
+
+  const fetchEvaluations = useCallback(async () => {
+    setIsEvalLoading(true);
+    try {
+      const res = await fetch('/api/evaluations');
+      if (res.ok) {
+        const data = await safeReadJson<{
+          summary: EvaluationMetricsSummary;
+        }>(res);
+        setEvalSummary(data.summary);
+      }
+    } catch {
+      // Ignore transient network errors
+    } finally {
+      setIsEvalLoading(false);
+    }
+  }, []);
+
+  const handleResetEvaluations = useCallback(async () => {
+    setIsEvalLoading(true);
+    try {
+      const res = await fetch('/api/evaluations/reset', { method: 'POST' });
+      if (res.ok) {
+        const data = await safeReadJson<{
+          summary: EvaluationMetricsSummary;
+        }>(res);
+        setEvalSummary(data.summary);
+      }
+    } catch {
+      // Ignore transient network errors
+    } finally {
+      setIsEvalLoading(false);
+    }
+  }, []);
+
+  const syncLocalAppsToServer = useCallback(async () => {
+    const localApps = loadLocalApplications();
+    if (localApps.length === 0) return;
+    try {
+      const res = await fetch('/api/applications/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ applications: localApps }),
+      });
+      if (res.ok) {
+        const data = await safeReadJson<{
+          applications?: LoanApplicationSummary[];
+          counts?: { total: number; complete: number; incomplete: number };
+        }>(res);
+        if (data.applications) {
+          setSavedApplications(data.applications);
+        }
+        if (data.counts) {
+          setSavedCounts(data.counts);
+        }
+      }
+    } catch {
+      // Ignore restore network errors and continue
+    }
+  }, []);
+
+  const initSession = useCallback(
+    async (forceNew = false) => {
+      setLoading(true);
+      setInitError(null);
+      setChatError(null);
+      setLastFailedMessage(null);
+      setSubmitError(null);
+      setUnderwritingError(null);
+      setCreditApprovalError(null);
+      setComplianceError(null);
+      pendingDraftRef.current = {};
+
+      try {
+        await syncLocalAppsToServer();
+        const existingId = !forceNew ? getSavedActiveAppId() : null;
+
+        if (existingId) {
+          const res = await fetch(`/api/applications/${existingId}`);
+          if (res.ok) {
+            const data = await safeReadJson<{ application: LoanApplication }>(res);
+            setApplication(data.application);
+            setSavedActiveAppId(data.application.id);
+            saveLocalApplication(data.application);
+            setLoading(false);
+            return;
+          }
+
+          const localFallback = getLocalApplicationById(existingId);
+          if (localFallback) {
+            const restoreRes = await fetch(`/api/applications/${existingId}/save`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ application: localFallback }),
+            });
+            if (restoreRes.ok) {
+              const restored = await safeReadJson<{ application: LoanApplication }>(
+                restoreRes
+              );
+              setApplication(restored.application);
+              setSavedActiveAppId(restored.application.id);
+              saveLocalApplication(restored.application);
+              setLoading(false);
+              return;
+            }
+          }
+        }
+
+        const createRes = await fetch('/api/applications', { method: 'POST' });
+        const created = await safeReadJson<{
+          application?: LoanApplication;
+          error?: string;
+        }>(createRes);
+        if (!createRes.ok || !created.application) {
+          throw new Error(
+            created.error || 'Could not start a new loan application session.'
+          );
+        }
+        setSavedActiveAppId(created.application.id);
+        setApplication(created.application);
+      } catch (err) {
+        setInitError(
+          err instanceof Error ? err.message : 'Unable to connect to the server.'
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [syncLocalAppsToServer]
+  );
+
+  useEffect(() => {
+    void initSession(false).then(() => {
+      void fetchApplications();
+      void fetchEvaluations();
+    });
+  }, [initSession, fetchEvaluations, fetchApplications]);
+
+  useEffect(() => {
+    if (isEvalOpen) {
+      void fetchEvaluations();
+    }
+  }, [isEvalOpen, fetchEvaluations]);
+
+  useEffect(() => {
+    if (isAppsOpen) {
+      void syncLocalAppsToServer().then(() => fetchApplications());
+    }
+  }, [isAppsOpen, fetchApplications, syncLocalAppsToServer]);
 
   // Real-time Server-Sent Events subscription
   const appId = application?.id;
@@ -101,6 +372,7 @@ export default function App() {
         const parsed = JSON.parse(event.data) as StreamEvent;
         if (parsed.type === 'application_sync') {
           setApplication(parsed.application);
+          void fetchApplications();
         } else if (parsed.type === 'document_progress') {
           setApplication((prev) => {
             if (!prev) return prev;
@@ -133,6 +405,20 @@ export default function App() {
               messages: [...prev.messages, parsed.message],
             };
           });
+        } else if (parsed.type === 'underwriting_sync') {
+          setApplication((prev) =>
+            prev ? { ...prev, underwriting: parsed.underwriting } : prev
+          );
+        } else if (parsed.type === 'credit_approval_sync') {
+          setApplication((prev) =>
+            prev ? { ...prev, creditApproval: parsed.creditApproval } : prev
+          );
+        } else if (parsed.type === 'compliance_sync') {
+          setApplication((prev) =>
+            prev ? { ...prev, compliance: parsed.compliance } : prev
+          );
+        } else if (parsed.type === 'evaluation_sync') {
+          setEvalSummary(parsed.summary);
         }
       } catch {
         // Ignore malformed heartbeat/event chunks
@@ -144,18 +430,158 @@ export default function App() {
     };
   }, [appId]);
 
+  const flushCurrentDraftToServer = async () => {
+    const current = latestApplicationRef.current;
+    const draft = pendingDraftRef.current;
+    if (!current) return current;
+    const hasDraft = Boolean(
+      (draft.personal && Object.keys(draft.personal).length > 0) ||
+        (draft.employment && Object.keys(draft.employment).length > 0) ||
+        (draft.income && Object.keys(draft.income).length > 0) ||
+        (draft.loan && Object.keys(draft.loan).length > 0)
+    );
+    if (!hasDraft) return current;
+
+    const merged = mergeDraftIntoApplication(current, draft);
+    pendingDraftRef.current = {};
+    saveLocalApplication(merged);
+    try {
+      const res = await fetch(`/api/applications/${current.id}/save`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...draft, application: merged }),
+      });
+      if (res.ok) {
+        const data = await safeReadJson<{ application: LoanApplication }>(res);
+        saveLocalApplication(data.application);
+        return data.application;
+      }
+    } catch {
+      // Keep local snapshot saved even if network fails
+    }
+    return merged;
+  };
+
   const handleNewApplication = async () => {
     setIsCreatingNew(true);
+    const latestCurrent = await flushCurrentDraftToServer();
+    if (
+      latestCurrent &&
+      latestCurrent.status !== 'submitted' &&
+      latestCurrent.status !== 'abandoned' &&
+      hasLocalApplicationActivity(latestCurrent)
+    ) {
+      try {
+        const res = await fetch(`/api/applications/${latestCurrent.id}/abandon`, {
+          method: 'POST',
+        });
+        if (res.ok) {
+          const data = await safeReadJson<{
+            application?: LoanApplication;
+            summary?: EvaluationMetricsSummary;
+          }>(res);
+          if (data.application) {
+            saveLocalApplication(data.application);
+          }
+          if (data.summary) {
+            setEvalSummary(data.summary);
+          }
+        }
+      } catch {
+        // Proceed with creating a new session even if abandon beacon fails
+      }
+    }
     await initSession(true);
+    await fetchApplications();
     setActiveTab('application');
     setMobilePane('chat');
     setIsCreatingNew(false);
+  };
+
+  const handleSelectSavedApplication = async (
+    summary: LoanApplicationSummary
+  ) => {
+    setChatError(null);
+    setLastFailedMessage(null);
+    setSubmitError(null);
+    setUnderwritingError(null);
+    setCreditApprovalError(null);
+    setComplianceError(null);
+
+    if (application && summary.id === application.id) {
+      setActiveTab(summary.isComplete ? 'submit' : 'application');
+      setIsAppsOpen(false);
+      return;
+    }
+
+    await flushCurrentDraftToServer();
+
+    try {
+      const endpoint =
+        summary.status === 'abandoned'
+          ? `/api/applications/${summary.id}/resume`
+          : `/api/applications/${summary.id}`;
+      const method = summary.status === 'abandoned' ? 'POST' : 'GET';
+      const res = await fetch(endpoint, { method });
+      if (!res.ok) {
+        throw new Error('Could not load the selected application.');
+      }
+      const data = await safeReadJson<{
+        application: LoanApplication;
+        summary?: EvaluationMetricsSummary;
+      }>(res);
+      pendingDraftRef.current = {};
+      setSavedActiveAppId(data.application.id);
+      saveLocalApplication(data.application);
+      setApplication(data.application);
+      if (data.summary) {
+        setEvalSummary(data.summary);
+      }
+      setActiveTab(
+        data.application.status === 'submitted'
+          ? 'submit'
+          : data.application.status === 'awaiting_documents'
+          ? 'documents'
+          : 'application'
+      );
+      setMobilePane('chat');
+      setIsAppsOpen(false);
+      void fetchApplications();
+    } catch {
+      // Keep drawer open if load fails
+    }
+  };
+
+  const handleDeleteSavedApplication = async (id: string) => {
+    removeLocalApplication(id);
+    if (application?.id === id) {
+      clearSavedActiveAppId();
+    }
+    try {
+      const res = await fetch(`/api/applications/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        const data = await safeReadJson<{
+          summary?: EvaluationMetricsSummary;
+        }>(res);
+        if (data.summary) {
+          setEvalSummary(data.summary);
+        }
+      }
+      if (application?.id === id) {
+        await initSession(true);
+        setActiveTab('application');
+      }
+      await fetchApplications();
+    } catch {
+      // Ignore transient delete errors
+    }
   };
 
   const handleSendMessage = async (text: string) => {
     if (!application) return;
     setIsSending(true);
     setChatError(null);
+    setLastFailedMessage(null);
     setMobilePane('chat');
 
     // Optimistic local user message for instant UI feedback
@@ -184,15 +610,28 @@ export default function App() {
         body: JSON.stringify({ message: text }),
       });
 
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         application?: LoanApplication;
         error?: string;
-      };
+        retryable?: boolean;
+      }>(res);
 
       if (!res.ok || !data.application) {
-        throw new Error(
-          data.error || 'The loan specialist could not process that message.'
-        );
+        let message =
+          data.error || 'The loan specialist could not process that message.';
+        if (message.trim().startsWith('{')) {
+          try {
+            const parsed = JSON.parse(message) as {
+              error?: { message?: string };
+            };
+            if (parsed?.error?.message) {
+              message = parsed.error.message;
+            }
+          } catch {
+            // Keep original message
+          }
+        }
+        throw new Error(message);
       }
 
       setApplication(data.application);
@@ -200,6 +639,7 @@ export default function App() {
       setChatError(
         err instanceof Error ? err.message : 'Unable to send message.'
       );
+      setLastFailedMessage(text);
       // Roll back optimistic message if request failed
       setApplication((prev) =>
         prev
@@ -212,6 +652,11 @@ export default function App() {
     } finally {
       setIsSending(false);
     }
+  };
+
+  const handleRetryLastMessage = () => {
+    if (!lastFailedMessage || isSending) return;
+    void handleSendMessage(lastFailedMessage);
   };
 
   const handleSavePatch = async (patch: {
@@ -227,7 +672,7 @@ export default function App() {
       body: JSON.stringify(patch),
     });
     if (res.ok) {
-      const data = (await res.json()) as { application: LoanApplication };
+      const data = await safeReadJson<{ application: LoanApplication }>(res);
       setApplication(data.application);
     }
   };
@@ -235,6 +680,13 @@ export default function App() {
   const handleUploadDocument = async (docType: DocumentType, file: File) => {
     if (!application) return;
     setChatError(null);
+
+    if (file.size > 10 * 1024 * 1024) {
+      setChatError(
+        'The selected file exceeds the 10 MB upload limit. Please upload a smaller file.'
+      );
+      return;
+    }
 
     const formData = new FormData();
     formData.append('docType', docType);
@@ -245,10 +697,10 @@ export default function App() {
         method: 'POST',
         body: formData,
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         application?: LoanApplication;
         error?: string;
-      };
+      }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Document upload failed.');
       }
@@ -273,20 +725,194 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ signatureName }),
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         application?: LoanApplication;
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.application) {
         throw new Error(data.error || 'Could not submit application.');
       }
+      saveLocalApplication(data.application);
       setApplication(data.application);
+      void fetchApplications();
     } catch (err) {
       setSubmitError(
         err instanceof Error ? err.message : 'Could not submit application.'
       );
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleUnsubmitApplication = async () => {
+    if (!application || isUnsubmitting) return;
+    setIsUnsubmitting(true);
+    setSubmitError(null);
+
+    try {
+      const res = await fetch(`/api/applications/${application.id}/unsubmit`, {
+        method: 'POST',
+      });
+      const data = await safeReadJson<{
+        application?: LoanApplication;
+        summary?: EvaluationMetricsSummary;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.application) {
+        throw new Error(data.error || 'Could not reopen application.');
+      }
+      saveLocalApplication(data.application);
+      setApplication(data.application);
+      if (data.summary) {
+        setEvalSummary(data.summary);
+      }
+      void fetchApplications();
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error ? err.message : 'Could not reopen application.'
+      );
+    } finally {
+      setIsUnsubmitting(false);
+    }
+  };
+
+  const handleRunUnderwriting = async () => {
+    if (!application || isUnderwriting) return;
+    setIsUnderwriting(true);
+    setUnderwritingError(null);
+
+    try {
+      const res = await fetch(`/api/applications/${application.id}/underwrite`, {
+        method: 'POST',
+      });
+      const data = await safeReadJson<{
+        application?: LoanApplication;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.application) {
+        throw new Error(data.error || 'Unable to run underwriting review.');
+      }
+      saveLocalApplication(data.application);
+      setApplication(data.application);
+      void fetchApplications();
+      void fetchEvaluations();
+    } catch (err) {
+      setUnderwritingError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to run underwriting review.'
+      );
+    } finally {
+      setIsUnderwriting(false);
+    }
+  };
+
+  const handleRunCompliance = async () => {
+    if (!application || isComplianceRunning || isRunningDecisionPipeline) return;
+    setIsComplianceRunning(true);
+    setComplianceError(null);
+
+    try {
+      const res = await fetch(`/api/applications/${application.id}/compliance`, {
+        method: 'POST',
+      });
+      const data = await safeReadJson<{
+        application?: LoanApplication;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.application) {
+        throw new Error(
+          data.error || 'Unable to run conditions and compliance check.'
+        );
+      }
+      saveLocalApplication(data.application);
+      setApplication(data.application);
+      void fetchApplications();
+      void fetchEvaluations();
+    } catch (err) {
+      setComplianceError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to run conditions and compliance check.'
+      );
+    } finally {
+      setIsComplianceRunning(false);
+    }
+  };
+
+  const handleRunCreditApproval = async () => {
+    if (!application || isCreditApproving || isRunningDecisionPipeline) return;
+    setIsCreditApproving(true);
+    setCreditApprovalError(null);
+
+    try {
+      const res = await fetch(
+        `/api/applications/${application.id}/credit-approval`,
+        {
+          method: 'POST',
+        }
+      );
+      const data = await safeReadJson<{
+        application?: LoanApplication;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.application) {
+        throw new Error(data.error || 'Unable to run credit approval.');
+      }
+      saveLocalApplication(data.application);
+      setApplication(data.application);
+      void fetchApplications();
+      void fetchEvaluations();
+    } catch (err) {
+      setCreditApprovalError(
+        err instanceof Error ? err.message : 'Unable to run credit approval.'
+      );
+    } finally {
+      setIsCreditApproving(false);
+    }
+  };
+
+  const handleRunFullDecisionWorkflow = async () => {
+    if (
+      !application ||
+      isRunningDecisionPipeline ||
+      isUnderwriting ||
+      isComplianceRunning ||
+      isCreditApproving
+    ) {
+      return;
+    }
+    setIsRunningDecisionPipeline(true);
+    setUnderwritingError(null);
+    setComplianceError(null);
+    setCreditApprovalError(null);
+
+    try {
+      const res = await fetch(
+        `/api/applications/${application.id}/decision-workflow`,
+        {
+          method: 'POST',
+        }
+      );
+      const data = await safeReadJson<{
+        application?: LoanApplication;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.application) {
+        throw new Error(data.error || 'Unable to run full decision pipeline.');
+      }
+      saveLocalApplication(data.application);
+      setApplication(data.application);
+      void fetchApplications();
+      void fetchEvaluations();
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Unable to run full decision pipeline.';
+      setUnderwritingError(message);
+    } finally {
+      setIsRunningDecisionPipeline(false);
     }
   };
 
@@ -340,7 +966,10 @@ export default function App() {
       <TopBar
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
+        onOpenApplications={() => setIsAppsOpen(true)}
+        savedAppsCount={savedCounts.total}
         onOpenGuide={() => setIsGuideOpen(true)}
+        onOpenEvaluations={() => setIsEvalOpen(true)}
         onNewApplication={() => void handleNewApplication()}
         isCreatingNew={isCreatingNew}
       />
@@ -356,7 +985,7 @@ export default function App() {
               : 'bg-slate-100 text-slate-700'
           }`}
         >
-          Specialist Chat
+          Chat
         </button>
         <button
           type="button"
@@ -370,7 +999,7 @@ export default function App() {
               : 'bg-slate-100 text-slate-700'
           }`}
         >
-          Application ({application.metrics.completionPercent}%)
+          Form ({application.metrics.completionPercent}%)
         </button>
         <button
           type="button"
@@ -386,6 +1015,13 @@ export default function App() {
         >
           Docs ({application.metrics.requiredDocsVerifiedCount}/
           {application.metrics.requiredDocsTotalCount})
+        </button>
+        <button
+          type="button"
+          onClick={() => setIsAppsOpen(true)}
+          className="px-2.5 py-1.5 text-xs font-semibold rounded-md bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors shrink-0 cursor-pointer"
+        >
+          Saved ({savedCounts.total})
         </button>
       </div>
 
@@ -418,6 +1054,9 @@ export default function App() {
             isSending={isSending}
             chatError={chatError}
             onSendMessage={(text) => void handleSendMessage(text)}
+            onRetryLastMessage={
+              lastFailedMessage ? handleRetryLastMessage : undefined
+            }
             onUploadDocument={(docType, file) =>
               void handleUploadDocument(docType, file)
             }
@@ -467,7 +1106,9 @@ export default function App() {
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {application.status === 'submitted' ? 'Receipt' : 'Submit'}
+                {application.status === 'submitted'
+                  ? 'Decision Suite'
+                  : 'Review & Submit'}
               </button>
             </div>
           </div>
@@ -478,6 +1119,9 @@ export default function App() {
                 application={application}
                 focusedSection={focusedSection}
                 onSavePatch={handleSavePatch}
+                onDraftChange={(patch) => {
+                  pendingDraftRef.current = patch;
+                }}
               />
             )}
             {activeTab === 'documents' && (
@@ -494,8 +1138,21 @@ export default function App() {
               <SubmitReviewTab
                 application={application}
                 isSubmitting={isSubmitting}
+                isUnsubmitting={isUnsubmitting}
                 submitError={submitError}
+                isUnderwriting={isUnderwriting}
+                underwritingError={underwritingError}
+                isCreditApproving={isCreditApproving}
+                creditApprovalError={creditApprovalError}
+                isComplianceRunning={isComplianceRunning}
+                complianceError={complianceError}
+                isRunningDecisionPipeline={isRunningDecisionPipeline}
+                onRunUnderwriting={handleRunUnderwriting}
+                onRunCompliance={handleRunCompliance}
+                onRunCreditApproval={handleRunCreditApproval}
+                onRunFullDecisionWorkflow={handleRunFullDecisionWorkflow}
                 onSubmitApplication={handleSubmitApplication}
+                onUnsubmitApplication={handleUnsubmitApplication}
                 onSelectTab={handleSelectTab}
               />
             )}
@@ -507,6 +1164,27 @@ export default function App() {
         isOpen={isGuideOpen}
         onClose={() => setIsGuideOpen(false)}
         onAskAgent={(q) => void handleSendMessage(q)}
+      />
+
+      <EvaluationDrawer
+        isOpen={isEvalOpen}
+        summary={evalSummary}
+        isLoading={isEvalLoading}
+        onRefresh={() => void fetchEvaluations()}
+        onReset={() => void handleResetEvaluations()}
+        onClose={() => setIsEvalOpen(false)}
+      />
+
+      <ApplicationsDrawer
+        isOpen={isAppsOpen}
+        currentApplicationId={application.id}
+        applications={savedApplications}
+        counts={savedCounts}
+        isLoading={isAppsLoading}
+        onRefresh={() => void fetchApplications()}
+        onSelectApplication={(item) => void handleSelectSavedApplication(item)}
+        onDeleteApplication={(id) => void handleDeleteSavedApplication(id)}
+        onClose={() => setIsAppsOpen(false)}
       />
     </div>
   );

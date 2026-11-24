@@ -23,6 +23,7 @@ const STATUS_LABELS: Record<LoanApplication['status'], string> = {
   awaiting_documents: 'Awaiting Documents',
   ready_to_submit: 'Ready to Submit',
   submitted: 'Submitted',
+  abandoned: 'Abandoned',
 };
 
 function formatCurrency(val: number | null): string {
@@ -307,6 +308,68 @@ export const ProgressSidebar: React.FC<ProgressSidebarProps> = ({
             {metrics.ltvRatioPercent !== null ? `${metrics.ltvRatioPercent}%` : '—'}
           </span>
         </div>
+        {application.underwriting && (
+          <div className="pt-2 border-t border-slate-200 flex items-baseline justify-between text-sm gap-2">
+            <span className="text-slate-600">Underwriting</span>
+            <button
+              type="button"
+              onClick={() => onSelectTab('submit')}
+              className={`font-medium text-right truncate hover:underline cursor-pointer ${
+                application.underwriting.status === 'approved'
+                  ? 'text-[#15803D]'
+                  : application.underwriting.status === 'approved_with_conditions' ||
+                    application.underwriting.status === 'in_review'
+                  ? 'text-[#0F4C81]'
+                  : application.underwriting.status === 'declined'
+                  ? 'text-[#DC2626]'
+                  : 'text-[#B45309]'
+              }`}
+            >
+              {application.underwriting.decisionLabel}
+            </button>
+          </div>
+        )}
+        {application.compliance && (
+          <div className="flex items-baseline justify-between text-sm gap-2">
+            <span className="text-slate-600">Compliance</span>
+            <button
+              type="button"
+              onClick={() => onSelectTab('submit')}
+              className={`font-medium text-right truncate hover:underline cursor-pointer ${
+                application.compliance.status === 'cleared'
+                  ? 'text-[#15803D]'
+                  : application.compliance.status === 'in_review'
+                  ? 'text-[#0F4C81]'
+                  : application.compliance.status === 'hold'
+                  ? 'text-[#DC2626]'
+                  : 'text-[#B45309]'
+              }`}
+            >
+              {application.compliance.statusLabel}
+            </button>
+          </div>
+        )}
+        {application.creditApproval && (
+          <div className="flex items-baseline justify-between text-sm gap-2">
+            <span className="text-slate-600">Credit Approval</span>
+            <button
+              type="button"
+              onClick={() => onSelectTab('submit')}
+              className={`font-medium text-right truncate hover:underline cursor-pointer ${
+                application.creditApproval.status === 'final_approved'
+                  ? 'text-[#15803D]'
+                  : application.creditApproval.status === 'approved_subject_to_conditions' ||
+                    application.creditApproval.status === 'in_review'
+                  ? 'text-[#0F4C81]'
+                  : application.creditApproval.status === 'declined'
+                  ? 'text-[#DC2626]'
+                  : 'text-[#B45309]'
+              }`}
+            >
+              {application.creditApproval.decisionLabel}
+            </button>
+          </div>
+        )}
       </div>
     </aside>
   );

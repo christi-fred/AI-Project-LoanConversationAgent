@@ -58,7 +58,7 @@ export const DocumentVaultTab: React.FC<DocumentVaultTabProps> = ({
           Document Vault & Real-Time Verification
         </h2>
         <p className="text-xs text-slate-500 mt-0.5">
-          Upload PDF, PNG, JPG, WEBP, or TXT files. Each document is scanned and verified automatically.
+          Upload PDF, DOC/DOCX, TXT, PNG, JPG, or WEBP files (Proof of Income accepts TXT, DOC, DOCX, or PDF). Verified documents automatically populate matching application form fields.
         </p>
       </div>
 
@@ -104,7 +104,11 @@ export const DocumentVaultTab: React.FC<DocumentVaultTabProps> = ({
                     </span>
                     <input
                       type="file"
-                      accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv"
+                      accept={
+                        doc.docType === 'proof_of_income'
+                          ? '.txt,.doc,.docx,.pdf,text/plain,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf'
+                          : '.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.txt,.csv'
+                      }
                       disabled={isInProgress}
                       onChange={(e) => {
                         const file = e.target.files?.[0];

@@ -192,7 +192,7 @@ export const BorrowingGuideDrawer: React.FC<BorrowingGuideDrawerProps> = ({
                   ))}
                 </ul>
                 <p className="text-xs text-slate-500 mt-3">
-                  Accepted file formats: PDF, PNG, JPG, WEBP, or TXT up to 10 MB per document.
+                  Accepted file formats: PDF, DOC, DOCX, TXT, PNG, JPG, or WEBP up to 10 MB per document (Proof of Income accepts TXT, DOC, DOCX, or PDF).
                 </p>
               </section>
 

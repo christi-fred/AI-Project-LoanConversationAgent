@@ -1,16 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Circle } from 'lucide-react';
 import type { LoanApplication } from '../types/loan';
+
+export type ApplicationFormPatch = {
+  personal?: Partial<LoanApplication['personal']>;
+  employment?: Partial<LoanApplication['employment']>;
+  income?: Partial<LoanApplication['income']>;
+  loan?: Partial<LoanApplication['loan']>;
+};
 
 interface ApplicationRecordTabProps {
   application: LoanApplication;
   focusedSection: 'personal' | 'employment' | 'income' | 'loan' | null;
-  onSavePatch: (patch: {
-    personal?: Partial<LoanApplication['personal']>;
-    employment?: Partial<LoanApplication['employment']>;
-    income?: Partial<LoanApplication['income']>;
-    loan?: Partial<LoanApplication['loan']>;
-  }) => Promise<void>;
+  onSavePatch: (patch: ApplicationFormPatch) => Promise<void>;
+  onDraftChange?: (pendingPatch: ApplicationFormPatch) => void;
 }
 
 function parseNumberOrNull(raw: string): number | null {
@@ -20,10 +23,20 @@ function parseNumberOrNull(raw: string): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
+function hasPatchKeys(patch: ApplicationFormPatch): boolean {
+  return Boolean(
+    (patch.personal && Object.keys(patch.personal).length > 0) ||
+      (patch.employment && Object.keys(patch.employment).length > 0) ||
+      (patch.income && Object.keys(patch.income).length > 0) ||
+      (patch.loan && Object.keys(patch.loan).length > 0)
+  );
+}
+
 export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
   application,
   focusedSection,
   onSavePatch,
+  onDraftChange,
 }) => {
   const [personal, setPersonal] = useState(application.personal);
   const [employment, setEmployment] = useState(application.employment);
@@ -31,12 +44,55 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
   const [loan, setLoan] = useState(application.loan);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
+  const pendingPatchRef = useRef<ApplicationFormPatch>({});
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onSavePatchRef = useRef(onSavePatch);
+  const onDraftChangeRef = useRef(onDraftChange);
+  onSavePatchRef.current = onSavePatch;
+  onDraftChangeRef.current = onDraftChange;
+
+  const isLocked = application.status === 'submitted';
+
+  const flushPendingPatch = useCallback(async () => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    if (isLocked) {
+      pendingPatchRef.current = {};
+      return;
+    }
+    const snapshot = pendingPatchRef.current;
+    if (!hasPatchKeys(snapshot)) return;
+    pendingPatchRef.current = {};
+    onDraftChangeRef.current?.({});
+    await onSavePatchRef.current(snapshot);
+    setSaveNotice('Saved');
+    setTimeout(() => setSaveNotice(null), 1800);
+  }, [isLocked]);
+
   useEffect(() => {
-    setPersonal(application.personal);
-    setEmployment(application.employment);
-    setIncome(application.income);
-    setLoan(application.loan);
+    const pending = pendingPatchRef.current;
+    setPersonal({ ...application.personal, ...(pending.personal ?? {}) });
+    setEmployment({ ...application.employment, ...(pending.employment ?? {}) });
+    setIncome({ ...application.income, ...(pending.income ?? {}) });
+    setLoan({ ...application.loan, ...(pending.loan ?? {}) });
   }, [application]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      const snapshot = pendingPatchRef.current;
+      if (!isLocked && hasPatchKeys(snapshot)) {
+        pendingPatchRef.current = {};
+        onDraftChangeRef.current?.({});
+        void onSavePatchRef.current(snapshot);
+      }
+    };
+  }, [isLocked]);
 
   useEffect(() => {
     if (focusedSection) {
@@ -45,13 +101,36 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
     }
   }, [focusedSection]);
 
-  const isLocked = application.status === 'submitted';
-
-  const persist = async (patch: Parameters<ApplicationRecordTabProps['onSavePatch']>[0]) => {
+  const stagePatch = (patch: ApplicationFormPatch, immediate = false) => {
     if (isLocked) return;
-    await onSavePatch(patch);
-    setSaveNotice('Saved');
-    setTimeout(() => setSaveNotice(null), 1800);
+    pendingPatchRef.current = {
+      personal: patch.personal
+        ? { ...(pendingPatchRef.current.personal ?? {}), ...patch.personal }
+        : pendingPatchRef.current.personal,
+      employment: patch.employment
+        ? { ...(pendingPatchRef.current.employment ?? {}), ...patch.employment }
+        : pendingPatchRef.current.employment,
+      income: patch.income
+        ? { ...(pendingPatchRef.current.income ?? {}), ...patch.income }
+        : pendingPatchRef.current.income,
+      loan: patch.loan
+        ? { ...(pendingPatchRef.current.loan ?? {}), ...patch.loan }
+        : pendingPatchRef.current.loan,
+    };
+    onDraftChangeRef.current?.(pendingPatchRef.current);
+
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+
+    if (immediate) {
+      void flushPendingPatch();
+    } else {
+      debounceTimerRef.current = setTimeout(() => {
+        void flushPendingPatch();
+      }, 500);
+    }
   };
 
   const inputClass =
@@ -65,7 +144,7 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
             Live Application Record
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Synced automatically from chat or editable directly below
+            Auto-saved across sessions · Synced from chat or editable below
           </p>
         </div>
         {saveNotice && (
@@ -93,8 +172,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               type="text"
               disabled={isLocked}
               value={personal.fullName}
-              onChange={(e) => setPersonal({ ...personal, fullName: e.target.value })}
-              onBlur={() => void persist({ personal: { fullName: personal.fullName } })}
+              onChange={(e) => {
+                const val = e.target.value;
+                setPersonal({ ...personal, fullName: val });
+                stagePatch({ personal: { fullName: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="e.g. Jordan Rivera"
               className={inputClass}
             />
@@ -105,8 +188,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               type="email"
               disabled={isLocked}
               value={personal.email}
-              onChange={(e) => setPersonal({ ...personal, email: e.target.value })}
-              onBlur={() => void persist({ personal: { email: personal.email } })}
+              onChange={(e) => {
+                const val = e.target.value;
+                setPersonal({ ...personal, email: val });
+                stagePatch({ personal: { email: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="jordan@example.com"
               className={inputClass}
             />
@@ -117,8 +204,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               type="tel"
               disabled={isLocked}
               value={personal.phone}
-              onChange={(e) => setPersonal({ ...personal, phone: e.target.value })}
-              onBlur={() => void persist({ personal: { phone: personal.phone } })}
+              onChange={(e) => {
+                const val = e.target.value;
+                setPersonal({ ...personal, phone: val });
+                stagePatch({ personal: { phone: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="(555) 234-5678"
               className={inputClass}
             />
@@ -132,7 +223,7 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               onChange={(e) => {
                 const val = e.target.value;
                 setPersonal({ ...personal, dateOfBirth: val });
-                void persist({ personal: { dateOfBirth: val } });
+                stagePatch({ personal: { dateOfBirth: val } }, true);
               }}
               className={inputClass}
             />
@@ -144,10 +235,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               maxLength={4}
               disabled={isLocked}
               value={personal.ssnLast4}
-              onChange={(e) =>
-                setPersonal({ ...personal, ssnLast4: e.target.value.replace(/\D/g, '') })
-              }
-              onBlur={() => void persist({ personal: { ssnLast4: personal.ssnLast4 } })}
+              onChange={(e) => {
+                const val = e.target.value.replace(/\D/g, '');
+                setPersonal({ ...personal, ssnLast4: val });
+                stagePatch({ personal: { ssnLast4: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="1234"
               className={`${inputClass} font-mono-tabular`}
             />
@@ -158,8 +251,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               type="text"
               disabled={isLocked}
               value={personal.address}
-              onChange={(e) => setPersonal({ ...personal, address: e.target.value })}
-              onBlur={() => void persist({ personal: { address: personal.address } })}
+              onChange={(e) => {
+                const val = e.target.value;
+                setPersonal({ ...personal, address: val });
+                stagePatch({ personal: { address: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="742 Evergreen Terrace, Apt 4B"
               className={inputClass}
             />
@@ -170,10 +267,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               type="text"
               disabled={isLocked}
               value={personal.cityStateZip}
-              onChange={(e) => setPersonal({ ...personal, cityStateZip: e.target.value })}
-              onBlur={() =>
-                void persist({ personal: { cityStateZip: personal.cityStateZip } })
-              }
+              onChange={(e) => {
+                const val = e.target.value;
+                setPersonal({ ...personal, cityStateZip: val });
+                stagePatch({ personal: { cityStateZip: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="Austin, TX 78701"
               className={inputClass}
             />
@@ -201,7 +300,7 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               onChange={(e) => {
                 const val = e.target.value;
                 setEmployment({ ...employment, employmentStatus: val });
-                void persist({ employment: { employmentStatus: val } });
+                stagePatch({ employment: { employmentStatus: val } }, true);
               }}
               className={inputClass}
             >
@@ -222,17 +321,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               min="0"
               disabled={isLocked}
               value={employment.yearsAtEmployer ?? ''}
-              onChange={(e) =>
-                setEmployment({
-                  ...employment,
-                  yearsAtEmployer: parseNumberOrNull(e.target.value),
-                })
-              }
-              onBlur={() =>
-                void persist({
-                  employment: { yearsAtEmployer: employment.yearsAtEmployer },
-                })
-              }
+              onChange={(e) => {
+                const val = parseNumberOrNull(e.target.value);
+                setEmployment({ ...employment, yearsAtEmployer: val });
+                stagePatch({ employment: { yearsAtEmployer: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="e.g. 3.5"
               className={`${inputClass} font-mono-tabular`}
             />
@@ -243,12 +337,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               type="text"
               disabled={isLocked}
               value={employment.employerName}
-              onChange={(e) =>
-                setEmployment({ ...employment, employerName: e.target.value })
-              }
-              onBlur={() =>
-                void persist({ employment: { employerName: employment.employerName } })
-              }
+              onChange={(e) => {
+                const val = e.target.value;
+                setEmployment({ ...employment, employerName: val });
+                stagePatch({ employment: { employerName: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="e.g. Northstar Health"
               className={inputClass}
             />
@@ -259,10 +353,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               type="text"
               disabled={isLocked}
               value={employment.jobTitle}
-              onChange={(e) => setEmployment({ ...employment, jobTitle: e.target.value })}
-              onBlur={() =>
-                void persist({ employment: { jobTitle: employment.jobTitle } })
-              }
+              onChange={(e) => {
+                const val = e.target.value;
+                setEmployment({ ...employment, jobTitle: val });
+                stagePatch({ employment: { jobTitle: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="e.g. Product Manager"
               className={inputClass}
             />
@@ -291,17 +387,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               min="0"
               disabled={isLocked}
               value={income.annualGrossIncome ?? ''}
-              onChange={(e) =>
-                setIncome({
-                  ...income,
-                  annualGrossIncome: parseNumberOrNull(e.target.value),
-                })
-              }
-              onBlur={() =>
-                void persist({
-                  income: { annualGrossIncome: income.annualGrossIncome },
-                })
-              }
+              onChange={(e) => {
+                const val = parseNumberOrNull(e.target.value);
+                setIncome({ ...income, annualGrossIncome: val });
+                stagePatch({ income: { annualGrossIncome: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="95000"
               className={`${inputClass} font-mono-tabular`}
             />
@@ -315,17 +406,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               min="0"
               disabled={isLocked}
               value={income.additionalAnnualIncome ?? ''}
-              onChange={(e) =>
-                setIncome({
-                  ...income,
-                  additionalAnnualIncome: parseNumberOrNull(e.target.value),
-                })
-              }
-              onBlur={() =>
-                void persist({
-                  income: { additionalAnnualIncome: income.additionalAnnualIncome },
-                })
-              }
+              onChange={(e) => {
+                const val = parseNumberOrNull(e.target.value);
+                setIncome({ ...income, additionalAnnualIncome: val });
+                stagePatch({ income: { additionalAnnualIncome: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="0"
               className={`${inputClass} font-mono-tabular`}
             />
@@ -339,17 +425,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               min="0"
               disabled={isLocked}
               value={income.monthlyHousingPayment ?? ''}
-              onChange={(e) =>
-                setIncome({
-                  ...income,
-                  monthlyHousingPayment: parseNumberOrNull(e.target.value),
-                })
-              }
-              onBlur={() =>
-                void persist({
-                  income: { monthlyHousingPayment: income.monthlyHousingPayment },
-                })
-              }
+              onChange={(e) => {
+                const val = parseNumberOrNull(e.target.value);
+                setIncome({ ...income, monthlyHousingPayment: val });
+                stagePatch({ income: { monthlyHousingPayment: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="1850"
               className={`${inputClass} font-mono-tabular`}
             />
@@ -363,17 +444,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               min="0"
               disabled={isLocked}
               value={income.monthlyDebtObligations ?? ''}
-              onChange={(e) =>
-                setIncome({
-                  ...income,
-                  monthlyDebtObligations: parseNumberOrNull(e.target.value),
-                })
-              }
-              onBlur={() =>
-                void persist({
-                  income: { monthlyDebtObligations: income.monthlyDebtObligations },
-                })
-              }
+              onChange={(e) => {
+                const val = parseNumberOrNull(e.target.value);
+                setIncome({ ...income, monthlyDebtObligations: val });
+                stagePatch({ income: { monthlyDebtObligations: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="450"
               className={`${inputClass} font-mono-tabular`}
             />
@@ -408,7 +484,7 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               onChange={(e) => {
                 const val = e.target.value;
                 setLoan({ ...loan, loanPurpose: val });
-                void persist({ loan: { loanPurpose: val } });
+                stagePatch({ loan: { loanPurpose: val } }, true);
               }}
               className={inputClass}
             >
@@ -427,10 +503,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               max="2027"
               disabled={isLocked}
               value={loan.vehicleYear ?? ''}
-              onChange={(e) =>
-                setLoan({ ...loan, vehicleYear: parseNumberOrNull(e.target.value) })
-              }
-              onBlur={() => void persist({ loan: { vehicleYear: loan.vehicleYear } })}
+              onChange={(e) => {
+                const val = parseNumberOrNull(e.target.value);
+                setLoan({ ...loan, vehicleYear: val });
+                stagePatch({ loan: { vehicleYear: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="2024"
               className={`${inputClass} font-mono-tabular`}
             />
@@ -444,12 +522,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               min="0"
               disabled={isLocked}
               value={loan.vehicleMileage ?? ''}
-              onChange={(e) =>
-                setLoan({ ...loan, vehicleMileage: parseNumberOrNull(e.target.value) })
-              }
-              onBlur={() =>
-                void persist({ loan: { vehicleMileage: loan.vehicleMileage } })
-              }
+              onChange={(e) => {
+                const val = parseNumberOrNull(e.target.value);
+                setLoan({ ...loan, vehicleMileage: val });
+                stagePatch({ loan: { vehicleMileage: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="15000"
               className={`${inputClass} font-mono-tabular`}
             />
@@ -460,8 +538,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               type="text"
               disabled={isLocked}
               value={loan.vehicleMake}
-              onChange={(e) => setLoan({ ...loan, vehicleMake: e.target.value })}
-              onBlur={() => void persist({ loan: { vehicleMake: loan.vehicleMake } })}
+              onChange={(e) => {
+                const val = e.target.value;
+                setLoan({ ...loan, vehicleMake: val });
+                stagePatch({ loan: { vehicleMake: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="e.g. Toyota"
               className={inputClass}
             />
@@ -472,8 +554,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               type="text"
               disabled={isLocked}
               value={loan.vehicleModel}
-              onChange={(e) => setLoan({ ...loan, vehicleModel: e.target.value })}
-              onBlur={() => void persist({ loan: { vehicleModel: loan.vehicleModel } })}
+              onChange={(e) => {
+                const val = e.target.value;
+                setLoan({ ...loan, vehicleModel: val });
+                stagePatch({ loan: { vehicleModel: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="e.g. RAV4 Hybrid"
               className={inputClass}
             />
@@ -488,10 +574,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               step="500"
               disabled={isLocked}
               value={loan.vehiclePrice ?? ''}
-              onChange={(e) =>
-                setLoan({ ...loan, vehiclePrice: parseNumberOrNull(e.target.value) })
-              }
-              onBlur={() => void persist({ loan: { vehiclePrice: loan.vehiclePrice } })}
+              onChange={(e) => {
+                const val = parseNumberOrNull(e.target.value);
+                setLoan({ ...loan, vehiclePrice: val });
+                stagePatch({ loan: { vehiclePrice: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="36000"
               className={`${inputClass} font-mono-tabular`}
             />
@@ -506,10 +594,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               step="500"
               disabled={isLocked}
               value={loan.downPayment ?? ''}
-              onChange={(e) =>
-                setLoan({ ...loan, downPayment: parseNumberOrNull(e.target.value) })
-              }
-              onBlur={() => void persist({ loan: { downPayment: loan.downPayment } })}
+              onChange={(e) => {
+                const val = parseNumberOrNull(e.target.value);
+                setLoan({ ...loan, downPayment: val });
+                stagePatch({ loan: { downPayment: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="6000"
               className={`${inputClass} font-mono-tabular`}
             />
@@ -524,12 +614,12 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               step="500"
               disabled={isLocked}
               value={loan.requestedAmount ?? ''}
-              onChange={(e) =>
-                setLoan({ ...loan, requestedAmount: parseNumberOrNull(e.target.value) })
-              }
-              onBlur={() =>
-                void persist({ loan: { requestedAmount: loan.requestedAmount } })
-              }
+              onChange={(e) => {
+                const val = parseNumberOrNull(e.target.value);
+                setLoan({ ...loan, requestedAmount: val });
+                stagePatch({ loan: { requestedAmount: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
               placeholder="30000"
               className={`${inputClass} font-mono-tabular`}
             />
@@ -542,7 +632,7 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               onChange={(e) => {
                 const val = parseNumberOrNull(e.target.value);
                 setLoan({ ...loan, termMonths: val });
-                void persist({ loan: { termMonths: val } });
+                stagePatch({ loan: { termMonths: val } }, true);
               }}
               className={`${inputClass} font-mono-tabular`}
             >
