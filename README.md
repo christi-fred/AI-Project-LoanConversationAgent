@@ -103,9 +103,13 @@ Vibe coding for vehicle loan application chatbot agentic workflow.
 			Greeting -> Personal Information-> Vehicle Information ->Credrit Decisioning->Underwriting->Closing->End
 			Phase 2: 
 			Greeting -> Personal Information-> Vehicle Information ->Credrit Decisioning->Underwriting->Closing->Service & Collections->Loan Completion->End
-			
-	5) Business rules: Loan evaluation logic, eligibility criteria, required documents upload 
 		
 	6) Capture Agent States to answer FAQA
 		
 	7) Tech stack: AIstudio + FastAPI + OpenAI/Azure OpenAI + React
+
+# Instructions: 	
+1) Click on the Project link to navigate to the user interface of the LLM conversational agent:
+2) Enter prompts on text box to create a new financing application for new vehicle or ask followup questions
+3) Select saved applications tab to review previously completed or incomplete applications.
+4) Resume incomplete applications to test workflows.
