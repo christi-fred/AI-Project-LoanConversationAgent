@@ -8,11 +8,18 @@ import {
   Loader2,
   RefreshCw,
 } from 'lucide-react';
-import type {
-  ComplianceReport,
-  CreditApprovalReport,
-  LoanApplication,
-  UnderwritingReport,
+import {
+  APPLICATION_STATUS_LABELS,
+  computeApplicationStageBreakdown,
+  isSubmittedApplication,
+  type AgentStageProgressItem,
+  type ApplicationStatus,
+  type ClosingProcessingReport,
+  type ComplianceReport,
+  type CreditApprovalReport,
+  type LoanApplication,
+  type UnderwritingReport,
+  type VehicleVerificationReport,
 } from '../types/loan';
 import type { WorkspaceTab } from './TopBar';
 
@@ -23,14 +30,23 @@ interface SubmitReviewTabProps {
   submitError: string | null;
   isUnderwriting: boolean;
   underwritingError: string | null;
+  isVehicleVerifying?: boolean;
+  vehicleVerificationError?: string | null;
   isCreditApproving?: boolean;
   creditApprovalError?: string | null;
   isComplianceRunning?: boolean;
   complianceError?: string | null;
+  isClosingRunning?: boolean;
+  closingError?: string | null;
+  isSigningClosing?: boolean;
+  closingSignError?: string | null;
   isRunningDecisionPipeline?: boolean;
+  onRunVehicleVerification?: () => Promise<void>;
   onRunUnderwriting: () => Promise<void>;
   onRunCompliance?: () => Promise<void>;
   onRunCreditApproval?: () => Promise<void>;
+  onRunClosingProcessing?: () => Promise<void>;
+  onSignClosingDocuments?: (signerName: string) => Promise<void>;
   onRunFullDecisionWorkflow?: () => Promise<void>;
   onSubmitApplication: (signatureName: string) => Promise<void>;
   onUnsubmitApplication?: () => Promise<void>;
@@ -96,6 +112,608 @@ function getCreditApprovalAccent(
   }
 }
 
+function getVehicleVerificationAccent(
+  status: VehicleVerificationReport['status']
+): string {
+  switch (status) {
+    case 'verified':
+      return 'text-[#15803D]';
+    case 'conditional':
+    case 'in_review':
+      return 'text-[#0F4C81]';
+    case 'flagged':
+      return 'text-[#DC2626]';
+    default:
+      return 'text-slate-700';
+  }
+}
+
+function getClosingAccent(status: ClosingProcessingReport['status']): string {
+  switch (status) {
+    case 'funded_ready':
+      return 'text-[#15803D]';
+    case 'ready_for_signature':
+    case 'in_review':
+      return 'text-[#0F4C81]';
+    case 'action_required':
+      return 'text-[#B45309]';
+    case 'on_hold':
+      return 'text-[#DC2626]';
+    default:
+      return 'text-slate-700';
+  }
+}
+
+function getStatusTheme(status: ApplicationStatus): {
+  cardBorder: string;
+  cardBg: string;
+  headerText: string;
+  barFill: string;
+  divider: string;
+} {
+  switch (status) {
+    case 'approved':
+    case 'closing_complete':
+    case 'submitted':
+      return {
+        cardBorder: 'border-emerald-200',
+        cardBg: 'bg-emerald-50/70',
+        headerText: 'text-[#15803D]',
+        barFill: 'bg-[#16A34A]',
+        divider: 'border-emerald-200/70',
+      };
+    case 'conditionally_approved':
+    case 'underwriting_review':
+    case 'compliance_review':
+    case 'credit_approval_review':
+    case 'closing_review':
+    case 'awaiting_closing_signature':
+    case 'verifying_vehicle':
+    case 'ready_to_submit':
+    case 'awaiting_documents':
+      return {
+        cardBorder: 'border-[#0F4C81]/25',
+        cardBg: 'bg-slate-50/90',
+        headerText: 'text-[#0F4C81]',
+        barFill: 'bg-[#0F4C81]',
+        divider: 'border-slate-200',
+      };
+    case 'manual_review':
+    case 'abandoned':
+      return {
+        cardBorder: 'border-amber-200',
+        cardBg: 'bg-amber-50/70',
+        headerText: 'text-[#B45309]',
+        barFill: 'bg-[#D97706]',
+        divider: 'border-amber-200/70',
+      };
+    case 'declined':
+      return {
+        cardBorder: 'border-red-200',
+        cardBg: 'bg-red-50/70',
+        headerText: 'text-[#DC2626]',
+        barFill: 'bg-[#DC2626]',
+        divider: 'border-red-200/70',
+      };
+    default:
+      return {
+        cardBorder: 'border-slate-200',
+        cardBg: 'bg-slate-50/70',
+        headerText: 'text-slate-800',
+        barFill: 'bg-[#0F4C81]',
+        divider: 'border-slate-200',
+      };
+  }
+}
+
+const StageStateIcon: React.FC<{ state: AgentStageProgressItem['state'] }> = ({
+  state,
+}) => {
+  if (state === 'completed') {
+    return (
+      <CheckCircle2
+        className="w-3.5 h-3.5 text-[#16A34A] shrink-0 mt-0.5"
+        aria-hidden="true"
+      />
+    );
+  }
+  if (state === 'in_progress') {
+    return (
+      <Loader2
+        className="w-3.5 h-3.5 text-[#0F4C81] animate-spin shrink-0 mt-0.5"
+        aria-hidden="true"
+      />
+    );
+  }
+  if (state === 'attention' || state === 'flagged') {
+    return (
+      <AlertTriangle
+        className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+          state === 'flagged' ? 'text-[#DC2626]' : 'text-[#D97706]'
+        }`}
+        aria-hidden="true"
+      />
+    );
+  }
+  return (
+    <Circle
+      className="w-3.5 h-3.5 text-slate-300 shrink-0 mt-0.5"
+      aria-hidden="true"
+    />
+  );
+};
+
+const DecisionSuiteProgressCard: React.FC<{
+  application: LoanApplication;
+}> = ({ application }) => {
+  const breakdown = computeApplicationStageBreakdown(application);
+  const isSubmitted = isSubmittedApplication(application);
+  const theme = getStatusTheme(breakdown.status);
+  const cxStages = breakdown.stages.filter(
+    (stage) => stage.agent === 'customer_experience'
+  );
+  const uwStages = breakdown.stages.filter(
+    (stage) => stage.agent === 'underwriting_credit_decisioning'
+  );
+  const closingStages = breakdown.stages.filter(
+    (stage) => stage.agent === 'closing_processing'
+  );
+  const isActiveStatus =
+    breakdown.status === 'verifying_vehicle' ||
+    breakdown.status === 'underwriting_review' ||
+    breakdown.status === 'compliance_review' ||
+    breakdown.status === 'credit_approval_review' ||
+    breakdown.status === 'closing_review';
+
+  return (
+    <div className="space-y-4">
+      <div
+        className={`border ${theme.cardBorder} ${theme.cardBg} rounded-xl p-4 space-y-3`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div
+            className={`flex items-center gap-2 ${theme.headerText} font-display font-semibold text-sm`}
+          >
+            {isActiveStatus ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+            ) : breakdown.status === 'declined' || breakdown.status === 'manual_review' ? (
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>{APPLICATION_STATUS_LABELS[breakdown.status]}</span>
+          </div>
+          <span className="font-mono-tabular text-xs font-semibold text-slate-900">
+            {breakdown.completionPercent}% Complete
+          </span>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="h-2 bg-white/90 border border-slate-200/80 rounded-sm overflow-hidden">
+            <div
+              className={`h-full ${theme.barFill} transition-all duration-300`}
+              style={{ width: `${breakdown.completionPercent}%` }}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-slate-600 font-mono-tabular">
+            <span>
+              CX: {breakdown.customerExperienceEarned}% / 70%
+            </span>
+            <span>
+              UW & Credit: {breakdown.underwritingEarned}% / 15%
+            </span>
+            <span>
+              Closing: {breakdown.closingEarned}% / 15%
+            </span>
+          </div>
+        </div>
+
+        {isSubmitted && (
+          <>
+            <p className="text-xs text-slate-700 leading-relaxed">
+              Thank you,{' '}
+              <span className="font-semibold">
+                {application.signatureName || application.personal.fullName || 'Applicant'}
+              </span>
+              . Your application has been transmitted through underwriting,
+              credit decisioning, and closing preparation.
+            </p>
+            <div
+              className={`pt-2 border-t ${theme.divider} space-y-1 text-xs text-slate-700 font-mono-tabular`}
+            >
+              <div className="flex justify-between">
+                <span className="text-slate-500 font-sans">Reference Code</span>
+                <span className="font-semibold text-slate-900">
+                  {application.referenceCode}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500 font-sans">Confirmation ID</span>
+                <span className="font-semibold text-slate-900">
+                  {application.submissionConfirmationCode || '—'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500 font-sans">Submitted At</span>
+                <span>
+                  {application.submittedAt
+                    ? new Date(application.submittedAt).toLocaleString()
+                    : '—'}
+                </span>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Agent Stage Progress Breakdown (0–70% CX + 70–85% UW & Credit + 85–100% Closing) */}
+      <div className="border border-slate-200 rounded-lg bg-white overflow-hidden">
+        <div className="px-3.5 py-2.5 bg-slate-50/80 border-b border-slate-200 flex items-center justify-between gap-2">
+          <span className="font-display text-xs font-semibold text-slate-800">
+            Customer Experience Agent (0–70%)
+          </span>
+          <span className="font-mono-tabular text-xs font-semibold text-[#0F4C81]">
+            {breakdown.customerExperienceEarned}% / 70%
+          </span>
+        </div>
+        <div className="divide-y divide-slate-100">
+          {cxStages.map((stage) => (
+            <div
+              key={stage.id}
+              className="px-3.5 py-2.5 flex items-start justify-between gap-3 text-xs"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <StageStateIcon state={stage.state} />
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-900">{stage.label}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    {stage.statusText}
+                  </div>
+                </div>
+              </div>
+              <span className="font-mono-tabular text-[11px] font-semibold text-slate-700 shrink-0">
+                {stage.earnedPercent}% / {stage.weightPercent}%
+              </span>
+            </div>
+          ))}
+        </div>
+
+        <div className="px-3.5 py-2.5 bg-slate-50/80 border-y border-slate-200 flex items-center justify-between gap-2">
+          <span className="font-display text-xs font-semibold text-slate-800">
+            Underwriting & Credit Decisioning Agent (70–85%)
+          </span>
+          <span className="font-mono-tabular text-xs font-semibold text-[#0F4C81]">
+            {breakdown.underwritingEarned}% / 15%
+          </span>
+        </div>
+        <div className="divide-y divide-slate-100">
+          {uwStages.map((stage) => (
+            <div
+              key={stage.id}
+              className="px-3.5 py-2.5 flex items-start justify-between gap-3 text-xs"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <StageStateIcon state={stage.state} />
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-900">{stage.label}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    {stage.statusText}
+                  </div>
+                </div>
+              </div>
+              <span className="font-mono-tabular text-[11px] font-semibold text-slate-700 shrink-0">
+                {stage.earnedPercent}% / {stage.weightPercent}%
+              </span>
+            </div>
+          ))}
+        </div>
+
+        <div className="px-3.5 py-2.5 bg-slate-50/80 border-y border-slate-200 flex items-center justify-between gap-2">
+          <span className="font-display text-xs font-semibold text-slate-800">
+            Closing & Processing Agent (85–100%)
+          </span>
+          <span className="font-mono-tabular text-xs font-semibold text-[#0F4C81]">
+            {breakdown.closingEarned}% / 15%
+          </span>
+        </div>
+        <div className="divide-y divide-slate-100">
+          {closingStages.map((stage) => (
+            <div
+              key={stage.id}
+              className="px-3.5 py-2.5 flex items-start justify-between gap-3 text-xs"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <StageStateIcon state={stage.state} />
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-900">{stage.label}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    {stage.statusText}
+                  </div>
+                </div>
+              </div>
+              <span className="font-mono-tabular text-[11px] font-semibold text-slate-700 shrink-0">
+                {stage.earnedPercent}% / {stage.weightPercent}%
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const VehicleVerificationReportView: React.FC<{
+  vehicleVerification?: VehicleVerificationReport;
+  isVehicleVerifying: boolean;
+  vehicleVerificationError: string | null;
+  isSubmitted: boolean;
+  hasMinimumDataForPrecheck: boolean;
+  onRunVehicleVerification?: () => Promise<void>;
+}> = ({
+  vehicleVerification,
+  isVehicleVerifying,
+  vehicleVerificationError,
+  isSubmitted,
+  hasMinimumDataForPrecheck,
+  onRunVehicleVerification,
+}) => {
+  const isRunning =
+    isVehicleVerifying || vehicleVerification?.status === 'in_review';
+
+  return (
+    <div className="pt-4 border-t border-slate-200 space-y-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="font-display text-xs font-semibold text-slate-800">
+            Customer Experience Agent · Vehicle & Collateral Verification
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            VIN validation, Carfax/AutoCheck history, NADA/KBB/Black Book valuation, title & odometer
+          </p>
+        </div>
+
+        {onRunVehicleVerification && (
+          <button
+            type="button"
+            onClick={() => void onRunVehicleVerification()}
+            disabled={isRunning || (!isSubmitted && !hasMinimumDataForPrecheck)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0F4C81] bg-white border border-slate-200 hover:border-[#0F4C81] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {isRunning ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {isRunning
+                ? 'Verifying...'
+                : vehicleVerification
+                ? 'Re-run Vehicle Check'
+                : 'Run Vehicle Check'}
+            </span>
+          </button>
+        )}
+      </div>
+
+      {vehicleVerificationError && (
+        <div
+          role="alert"
+          className="bg-red-50 border border-red-200 text-red-800 rounded-lg px-3 py-2 text-xs flex items-start gap-2"
+        >
+          <AlertTriangle
+            className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5"
+            aria-hidden="true"
+          />
+          <span>{vehicleVerificationError}</span>
+        </div>
+      )}
+
+      {!vehicleVerification ? (
+        <div className="border border-slate-200 rounded-lg p-4 bg-slate-50/70 text-xs text-slate-600 leading-relaxed">
+          {hasMinimumDataForPrecheck
+            ? 'Run the Vehicle & Collateral Verification agent to validate the 17-character VIN, review Carfax/AutoCheck history, benchmark NADA/Kelley Blue Book/Black Book values, verify ownership & title status, inspect odometer records, and screen for salvage, rebuilt, or branded titles.'
+            : 'Provide vehicle make, model, year, or VIN details to run collateral verification.'}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Status Summary */}
+          <div className="border border-slate-200 rounded-lg p-4 bg-white space-y-2.5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div
+                className={`font-display text-sm font-semibold ${getVehicleVerificationAccent(
+                  vehicleVerification.status
+                )}`}
+              >
+                {vehicleVerification.statusLabel}
+              </div>
+              <div className="text-xs text-slate-500 font-mono-tabular flex flex-wrap items-center gap-1.5">
+                {vehicleVerification.vinValidated && (
+                  <>
+                    <span className="font-semibold text-slate-800">
+                      VIN {vehicleVerification.vinValidated}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
+                <span
+                  className={
+                    vehicleVerification.titleBrandStatus === 'Clean Title'
+                      ? 'font-semibold text-[#15803D]'
+                      : vehicleVerification.titleBrandStatus ===
+                        'Branded / Salvage / Rebuilt Risk'
+                      ? 'font-semibold text-[#DC2626]'
+                      : 'font-semibold text-[#B45309]'
+                  }
+                >
+                  {vehicleVerification.titleBrandStatus}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {new Date(vehicleVerification.evaluatedAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-700 leading-relaxed">
+              {vehicleVerification.summary}
+            </p>
+          </div>
+
+          {/* 3-Guide Market Valuation Benchmark */}
+          <div className="border border-slate-200 rounded-lg bg-white overflow-hidden">
+            <div className="grid grid-cols-3 divide-x divide-slate-200 text-xs">
+              <div className="p-3">
+                <div className="text-slate-500">NADA Guide</div>
+                <div className="font-mono-tabular font-semibold text-slate-900 mt-0.5">
+                  {formatMoney(vehicleVerification.valuation.nadaValue)}
+                </div>
+              </div>
+              <div className="p-3">
+                <div className="text-slate-500">Kelley Blue Book</div>
+                <div className="font-mono-tabular font-semibold text-slate-900 mt-0.5">
+                  {formatMoney(vehicleVerification.valuation.kbbValue)}
+                </div>
+              </div>
+              <div className="p-3">
+                <div className="text-slate-500">Black Book</div>
+                <div className="font-mono-tabular font-semibold text-slate-900 mt-0.5">
+                  {formatMoney(vehicleVerification.valuation.blackBookValue)}
+                </div>
+              </div>
+            </div>
+            <div className="px-3.5 py-2.5 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-600">
+                Consensus Value:{' '}
+                <span className="font-mono-tabular font-semibold text-slate-900">
+                  {formatMoney(vehicleVerification.valuation.consensusValue)}
+                </span>
+              </span>
+              <span className="text-slate-600">
+                Verified LTV:{' '}
+                <span className="font-mono-tabular font-semibold text-[#0F4C81]">
+                  {vehicleVerification.valuation.verifiedLtvPercent !== null
+                    ? `${vehicleVerification.valuation.verifiedLtvPercent}%`
+                    : '—'}
+                </span>
+              </span>
+            </div>
+            {vehicleVerification.valuation.sourceNotes && (
+              <div className="px-3.5 py-2 border-t border-slate-200 text-[11px] text-slate-500 leading-relaxed">
+                {vehicleVerification.valuation.sourceNotes}
+              </div>
+            )}
+          </div>
+
+          {/* Workflow Stages */}
+          <div className="border border-slate-200 rounded-lg divide-y divide-slate-200 bg-white">
+            {vehicleVerification.workflowStages.map((stage) => (
+              <div
+                key={stage.stage}
+                className="px-3.5 py-2.5 flex items-start gap-2.5 text-xs"
+              >
+                {stage.status === 'completed' ? (
+                  <CheckCircle2
+                    className="w-3.5 h-3.5 text-[#16A34A] shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                ) : stage.status === 'in_progress' ? (
+                  <Loader2
+                    className="w-3.5 h-3.5 text-[#0F4C81] animate-spin shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                ) : stage.status === 'flagged' ? (
+                  <AlertTriangle
+                    className="w-3.5 h-3.5 text-[#D97706] shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Circle
+                    className="w-3.5 h-3.5 text-slate-300 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium text-slate-900">{stage.label}</div>
+                  <div className="text-slate-500 mt-0.5">{stage.summary}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* 6 Collateral & Vehicle Verification Checks */}
+          {vehicleVerification.checks.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-500">
+                Collateral Verification Checks (VIN · History · Valuation · Title · Odometer · Brand)
+              </div>
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-200 bg-white">
+                {vehicleVerification.checks.map((item) => (
+                  <div key={item.id} className="px-3.5 py-3 space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-slate-900">
+                        {item.label}
+                      </span>
+                      <span
+                        className={`font-semibold shrink-0 ${
+                          item.status === 'pass'
+                            ? 'text-[#15803D]'
+                            : item.status === 'attention'
+                            ? 'text-[#B45309]'
+                            : 'text-[#DC2626]'
+                        }`}
+                      >
+                        {item.status === 'pass'
+                          ? 'Pass'
+                          : item.status === 'attention'
+                          ? 'Attention'
+                          : 'Flagged'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span className="text-slate-700">{item.observedValue}</span>
+                      <span className="font-mono-tabular text-slate-500">
+                        {item.sourceSystem}
+                        {item.referenceCode ? ` · ${item.referenceCode}` : ''}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      {item.detailSummary}
+                    </p>
+                    {item.requiredAction &&
+                      item.requiredAction !== 'None' &&
+                      item.status !== 'pass' && (
+                        <p className="text-[11px] font-medium text-[#B45309]">
+                          Required: {item.requiredAction}
+                        </p>
+                      )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Collateral Conditions */}
+          {vehicleVerification.conditions.length > 0 && (
+            <div className="border border-slate-200 rounded-lg p-3.5 bg-white space-y-1.5 text-xs">
+              <div className="font-semibold text-[#B45309]">
+                Vehicle & Collateral Verification Conditions
+              </div>
+              <ul className="list-disc pl-4 space-y-0.5 text-slate-700">
+                {vehicleVerification.conditions.map((cond) => (
+                  <li key={cond}>{cond}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const UnderwritingReportView: React.FC<{
   underwriting?: UnderwritingReport;
   isUnderwriting: boolean;
@@ -118,7 +736,7 @@ const UnderwritingReportView: React.FC<{
       <div className="flex items-start justify-between gap-3">
         <div>
           <h3 className="font-display text-xs font-semibold text-slate-800">
-            Underwriting Agent Evaluation
+            Underwriting & Credit Decisioning Agent · Underwriting
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
             Automated DTI, LTV, collateral, and document policy audit
@@ -375,7 +993,7 @@ const ComplianceReportView: React.FC<{
       <div className="flex items-start justify-between gap-3">
         <div>
           <h3 className="font-display text-xs font-semibold text-slate-800">
-            Conditions & Compliance Management
+            Underwriting & Credit Decisioning Agent · Compliance
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
             Title, insurance, appraisal ordering, KYC & AML / Anti-Money Laundering (AMC)
@@ -592,7 +1210,7 @@ const CreditApprovalReportView: React.FC<{
       <div className="flex items-start justify-between gap-3">
         <div>
           <h3 className="font-display text-xs font-semibold text-slate-800">
-            Credit Approval Agent
+            Underwriting & Credit Decisioning Agent · Credit Approval
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
             Delegated authority verification, pricing lock & credit commitment
@@ -758,6 +1376,516 @@ const CreditApprovalReportView: React.FC<{
   );
 };
 
+const ClosingProcessingReportView: React.FC<{
+  closing?: ClosingProcessingReport;
+  defaultSignerName: string;
+  isClosingRunning: boolean;
+  closingError: string | null;
+  isSigningClosing: boolean;
+  closingSignError: string | null;
+  isSubmitted: boolean;
+  hasMinimumDataForPrecheck: boolean;
+  onRunClosingProcessing?: () => Promise<void>;
+  onSignClosingDocuments?: (signerName: string) => Promise<void>;
+}> = ({
+  closing,
+  defaultSignerName,
+  isClosingRunning,
+  closingError,
+  isSigningClosing,
+  closingSignError,
+  isSubmitted,
+  hasMinimumDataForPrecheck,
+  onRunClosingProcessing,
+  onSignClosingDocuments,
+}) => {
+  const [closingSignerName, setClosingSignerName] = useState(defaultSignerName);
+  const [closingAgreed, setClosingAgreed] = useState(false);
+
+  const isRunning = isClosingRunning || closing?.status === 'in_review';
+  const effectiveSignerName = closingSignerName || defaultSignerName;
+
+  const handleSignSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      !onSignClosingDocuments ||
+      !closingAgreed ||
+      effectiveSignerName.trim().length < 2 ||
+      isSigningClosing
+    ) {
+      return;
+    }
+    await onSignClosingDocuments(effectiveSignerName.trim());
+  };
+
+  return (
+    <div className="pt-4 border-t border-slate-200 space-y-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="font-display text-xs font-semibold text-slate-800">
+            Closing & Processing Agent · Contract, Fees & Funding
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Final conditions, fee & tax calculation, lienholder ELT, contract, loan agreement, funding package & customer sign
+          </p>
+        </div>
+
+        {onRunClosingProcessing && (
+          <button
+            type="button"
+            onClick={() => void onRunClosingProcessing()}
+            disabled={isRunning || (!isSubmitted && !hasMinimumDataForPrecheck)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0F4C81] bg-white border border-slate-200 hover:border-[#0F4C81] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {isRunning ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {isRunning
+                ? 'Preparing...'
+                : closing
+                ? 'Re-run Closing'
+                : 'Run Closing & Processing'}
+            </span>
+          </button>
+        )}
+      </div>
+
+      {closingError && (
+        <div
+          role="alert"
+          className="bg-red-50 border border-red-200 text-red-800 rounded-lg px-3 py-2 text-xs flex items-start gap-2"
+        >
+          <AlertTriangle
+            className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5"
+            aria-hidden="true"
+          />
+          <span>{closingError}</span>
+        </div>
+      )}
+
+      {!closing ? (
+        <div className="border border-slate-200 rounded-lg p-4 bg-slate-50/70 text-xs text-slate-600 leading-relaxed">
+          {hasMinimumDataForPrecheck
+            ? 'Closing & Processing runs automatically once Credit Approval is issued to calculate fees and taxes, verify lienholder ELT, prepare the contract and loan agreement, assemble the funding package, and capture customer closing signature.'
+            : 'Provide basic vehicle, loan amount, or income details before preparing a closing package.'}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Status Summary */}
+          <div className="border border-slate-200 rounded-lg p-4 bg-white space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div className="space-y-0.5">
+                <div
+                  className={`font-display text-sm font-semibold ${getClosingAccent(
+                    closing.status
+                  )}`}
+                >
+                  {closing.statusLabel}
+                </div>
+                <div className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5 font-mono-tabular">
+                  <span>{closing.contractSummary.contractNumber}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{closing.loanAgreement.agreementId}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {new Date(closing.evaluatedAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </div>
+              </div>
+
+              <div className="text-right font-mono-tabular">
+                <div className="text-sm font-semibold text-slate-900">
+                  {formatMoney(closing.fundingPackage.netFundingAmount)}
+                </div>
+                <div className="text-xs text-slate-500">
+                  Net Funding Amount
+                </div>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-700 leading-relaxed">
+              {closing.summary}
+            </p>
+          </div>
+
+          {/* Contract & Loan Agreement */}
+          <div className="border border-slate-200 rounded-lg bg-white divide-y divide-slate-200 text-xs">
+            <div className="px-3.5 py-2.5 bg-slate-50/70 flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-800">
+                Contract & Loan Agreement
+              </span>
+              <span className="font-mono-tabular text-slate-600">
+                {closing.contractSummary.contractType}
+              </span>
+            </div>
+            <div className="px-3.5 py-3 grid grid-cols-2 gap-x-4 gap-y-2">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Principal</span>
+                <span className="font-mono-tabular font-medium text-slate-900">
+                  {formatMoney(closing.loanAgreement.principalAmount)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">APR / Term</span>
+                <span className="font-mono-tabular font-medium text-slate-900">
+                  {closing.loanAgreement.aprPercent}% ·{' '}
+                  {closing.loanAgreement.termMonths} mo
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Monthly Payment</span>
+                <span className="font-mono-tabular font-semibold text-[#0F4C81]">
+                  {formatMoney(closing.loanAgreement.monthlyPayment)}/mo
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">1st Payment Due</span>
+                <span className="font-mono-tabular text-slate-900">
+                  {closing.loanAgreement.firstPaymentDueDate}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Finance Charge</span>
+                <span className="font-mono-tabular text-slate-900">
+                  {formatMoney(
+                    closing.loanAgreement.truthInLendingSummary.financeCharge
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Total of Payments</span>
+                <span className="font-mono-tabular font-medium text-slate-900">
+                  {formatMoney(
+                    closing.loanAgreement.truthInLendingSummary.totalOfPayments
+                  )}
+                </span>
+              </div>
+            </div>
+            {closing.contractSummary.keyClauses.length > 0 && (
+              <div className="px-3.5 py-2.5 space-y-1">
+                <div className="text-[11px] font-semibold text-slate-500">
+                  Key Contract Clauses
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-600">
+                  {closing.contractSummary.keyClauses.map((clause) => (
+                    <li key={clause}>{clause}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+
+          {/* Fee & Tax Calculations */}
+          <div className="border border-slate-200 rounded-lg bg-white divide-y divide-slate-200 text-xs">
+            <div className="px-3.5 py-2.5 bg-slate-50/70 flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-800">
+                Fee & Tax Calculations
+              </span>
+              <span className="font-mono-tabular font-semibold text-slate-900">
+                Total: {formatMoney(closing.feeAndTaxBreakdown.totalFeesAndTaxes)}
+              </span>
+            </div>
+            <div className="px-3.5 py-3 space-y-1.5">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Vehicle Price</span>
+                <span className="font-mono-tabular text-slate-900">
+                  {formatMoney(closing.feeAndTaxBreakdown.vehiclePrice)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">
+                  Est. Sales Tax (
+                  {closing.feeAndTaxBreakdown.estimatedSalesTaxRatePercent}%)
+                </span>
+                <span className="font-mono-tabular text-slate-900">
+                  {formatMoney(
+                    closing.feeAndTaxBreakdown.estimatedSalesTaxAmount
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Doc & Title / DMV Fee</span>
+                <span className="font-mono-tabular text-slate-900">
+                  {formatMoney(closing.feeAndTaxBreakdown.docAndTitleFee)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">ELT Lien Filing Fee</span>
+                <span className="font-mono-tabular text-slate-900">
+                  {formatMoney(closing.feeAndTaxBreakdown.lienFilingFee)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Loan Origination Fee</span>
+                <span className="font-mono-tabular text-[#15803D] font-medium">
+                  {formatMoney(closing.feeAndTaxBreakdown.loanOriginationFee)}
+                </span>
+              </div>
+              <p className="pt-1.5 border-t border-slate-100 text-[11px] text-slate-500">
+                {closing.feeAndTaxBreakdown.taxJurisdictionNote}
+              </p>
+            </div>
+          </div>
+
+          {/* Lienholder Verification & Funding Package */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="border border-slate-200 rounded-lg p-3.5 bg-white space-y-1.5 text-xs">
+              <div className="font-semibold text-slate-800">
+                Lienholder Verification
+              </div>
+              <div className="font-medium text-slate-900">
+                {closing.lienholder.lienholderName}
+              </div>
+              <div className="text-[11px] font-mono-tabular text-slate-600">
+                ELT: {closing.lienholder.eltCode} · {closing.lienholder.lienPosition}
+              </div>
+              <div className="text-[11px] text-slate-600">
+                {closing.lienholder.filingMethod}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {closing.lienholder.lienholderAddress}
+              </div>
+            </div>
+
+            <div className="border border-slate-200 rounded-lg p-3.5 bg-white space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-800">
+                  Funding Package
+                </span>
+                <span className="font-mono-tabular text-[11px] text-[#0F4C81] font-semibold">
+                  {closing.fundingPackage.packageId}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-700">
+                {closing.fundingPackage.disbursementMethod} ·{' '}
+                {closing.fundingPackage.payeeName}
+              </div>
+              <div className="text-[11px] text-slate-600">
+                Status:{' '}
+                <span className="font-semibold text-slate-900">
+                  {closing.fundingPackage.fundingStatus === 'ready_to_disburse'
+                    ? 'Ready to Disburse'
+                    : closing.fundingPackage.fundingStatus === 'pending_signature'
+                    ? 'Pending Customer Signature'
+                    : 'On Hold'}
+                </span>
+              </div>
+              <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-500 pt-1">
+                {closing.fundingPackage.includedDocuments.map((doc) => (
+                  <li key={doc}>{doc}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+
+          {/* Workflow Stages */}
+          <div className="border border-slate-200 rounded-lg divide-y divide-slate-200 bg-white">
+            {closing.workflowStages.map((stage) => (
+              <div
+                key={stage.stage}
+                className="px-3.5 py-2.5 flex items-start gap-2.5 text-xs"
+              >
+                {stage.status === 'completed' ? (
+                  <CheckCircle2
+                    className="w-3.5 h-3.5 text-[#16A34A] shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                ) : stage.status === 'in_progress' ? (
+                  <Loader2
+                    className="w-3.5 h-3.5 text-[#0F4C81] animate-spin shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                ) : stage.status === 'flagged' ? (
+                  <AlertTriangle
+                    className="w-3.5 h-3.5 text-[#D97706] shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Circle
+                    className="w-3.5 h-3.5 text-slate-300 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium text-slate-900">{stage.label}</div>
+                  <div className="text-slate-500 mt-0.5">{stage.summary}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* 9 Closing & Processing Checks */}
+          {closing.checks.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-500">
+                Closing & Processing Checklist (9 Functions)
+              </div>
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-200 bg-white">
+                {closing.checks.map((item) => (
+                  <div key={item.id} className="px-3.5 py-2.5 space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-slate-900">
+                        {item.label}
+                      </span>
+                      <span
+                        className={`font-semibold shrink-0 ${
+                          item.status === 'completed'
+                            ? 'text-[#15803D]'
+                            : item.status === 'pending_signature'
+                            ? 'text-[#0F4C81]'
+                            : item.status === 'action_required'
+                            ? 'text-[#B45309]'
+                            : 'text-[#DC2626]'
+                        }`}
+                      >
+                        {item.status === 'completed'
+                          ? 'Completed'
+                          : item.status === 'pending_signature'
+                          ? 'Awaiting Signature'
+                          : item.status === 'action_required'
+                          ? 'Action Required'
+                          : 'On Hold'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span className="text-slate-700">{item.observedValue}</span>
+                      {item.referenceCode && (
+                        <span className="font-mono-tabular text-slate-500">
+                          Ref: {item.referenceCode}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      {item.detailSummary}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {closing.remainingConditions.length > 0 && (
+            <div className="border border-slate-200 rounded-lg p-3.5 bg-white space-y-1.5 text-xs">
+              <div className="font-semibold text-[#B45309]">
+                Remaining Closing Conditions
+              </div>
+              <ul className="list-disc pl-4 space-y-0.5 text-slate-700">
+                {closing.remainingConditions.map((cond) => (
+                  <li key={cond}>{cond}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Customer Document Sign */}
+          {closing.status !== 'on_hold' && (
+            <div className="border border-slate-200 rounded-lg p-4 bg-slate-50/70 space-y-3">
+              <div className="font-display text-xs font-semibold text-slate-900">
+                Customer Document Sign · Retail Installment Contract & TILA Disclosure
+              </div>
+
+              {closing.customerSignature.signed ? (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 space-y-1.5 text-xs">
+                  <div className="flex items-center gap-2 font-semibold text-[#15803D]">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Closing Documents Executed</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px] text-slate-700">
+                    <div>
+                      Signed by:{' '}
+                      <span className="font-semibold text-slate-900">
+                        {closing.customerSignature.signerName}
+                      </span>
+                    </div>
+                    <div className="font-mono-tabular">
+                      Audit ID: {closing.customerSignature.signingAuditId || '—'}
+                    </div>
+                    <div>
+                      Method: {closing.customerSignature.signatureMethod}
+                    </div>
+                    <div className="font-mono-tabular">
+                      Signed:{' '}
+                      {closing.customerSignature.signedAt
+                        ? new Date(closing.customerSignature.signedAt).toLocaleString()
+                        : '—'}
+                    </div>
+                  </div>
+                </div>
+              ) : isSubmitted && onSignClosingDocuments ? (
+                <form onSubmit={handleSignSubmit} className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Borrower E-Signature (Type Full Legal Name)
+                    </label>
+                    <input
+                      type="text"
+                      value={effectiveSignerName}
+                      onChange={(e) => setClosingSignerName(e.target.value)}
+                      placeholder={defaultSignerName || 'Full Legal Name'}
+                      disabled={isSigningClosing}
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0F4C81] disabled:bg-slate-50"
+                    />
+                  </div>
+
+                  <label className="flex items-start gap-2 text-xs text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={closingAgreed}
+                      onChange={(e) => setClosingAgreed(e.target.checked)}
+                      disabled={isSigningClosing}
+                      className="mt-0.5 rounded border-slate-300 text-[#0F4C81] focus:ring-[#0F4C81]"
+                    />
+                    <span>
+                      I accept the Truth-in-Lending disclosures, fee & tax
+                      itemization, lienholder assignment, and Promissory Note /
+                      Loan Agreement terms above.
+                    </span>
+                  </label>
+
+                  {closingSignError && (
+                    <div
+                      role="alert"
+                      className="bg-red-50 border border-red-200 text-red-800 rounded-lg px-3 py-2 text-xs flex items-start gap-2"
+                    >
+                      <AlertTriangle className="w-4 h-4 text-[#DC2626] shrink-0" />
+                      <span>{closingSignError}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={
+                      !closingAgreed ||
+                      effectiveSignerName.trim().length < 2 ||
+                      isSigningClosing
+                    }
+                    className="w-full py-2 px-3 text-xs font-semibold text-white bg-[#15803D] hover:bg-[#166534] disabled:bg-slate-300 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
+                  >
+                    {isSigningClosing
+                      ? 'Executing Closing Package...'
+                      : 'Sign & Execute Closing Documents'}
+                  </button>
+                </form>
+              ) : (
+                <p className="text-xs text-slate-600">
+                  Customer closing e-signature becomes active once the loan
+                  application is submitted.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const SubmitReviewTab: React.FC<SubmitReviewTabProps> = ({
   application,
   isSubmitting,
@@ -765,14 +1893,23 @@ export const SubmitReviewTab: React.FC<SubmitReviewTabProps> = ({
   submitError,
   isUnderwriting,
   underwritingError,
+  isVehicleVerifying = false,
+  vehicleVerificationError = null,
   isCreditApproving = false,
   creditApprovalError = null,
   isComplianceRunning = false,
   complianceError = null,
+  isClosingRunning = false,
+  closingError = null,
+  isSigningClosing = false,
+  closingSignError = null,
   isRunningDecisionPipeline = false,
+  onRunVehicleVerification,
   onRunUnderwriting,
   onRunCompliance,
   onRunCreditApproval,
+  onRunClosingProcessing,
+  onSignClosingDocuments,
   onRunFullDecisionWorkflow,
   onSubmitApplication,
   onUnsubmitApplication,
@@ -784,68 +1921,47 @@ export const SubmitReviewTab: React.FC<SubmitReviewTabProps> = ({
   const [agreed, setAgreed] = useState(false);
   const [confirmUnsubmit, setConfirmUnsubmit] = useState(false);
 
-  const { metrics, underwriting, compliance, creditApproval } = application;
+  const {
+    metrics,
+    vehicleVerification,
+    underwriting,
+    compliance,
+    creditApproval,
+    closing,
+  } = application;
   const hasMinimumDataForPrecheck = Boolean(
     application.loan.requestedAmount ||
       application.income.annualGrossIncome ||
       application.loan.vehicleMake ||
+      application.loan.vehicleVin ||
       metrics.completionPercent > 15
   );
   const anyAgentRunning =
     isRunningDecisionPipeline ||
+    isVehicleVerifying ||
     isUnderwriting ||
     isComplianceRunning ||
     isCreditApproving ||
+    isClosingRunning ||
+    vehicleVerification?.status === 'in_review' ||
     underwriting?.status === 'in_review' ||
     compliance?.status === 'in_review' ||
-    creditApproval?.status === 'in_review';
+    creditApproval?.status === 'in_review' ||
+    closing?.status === 'in_review';
 
-  if (application.status === 'submitted') {
+  if (isSubmittedApplication(application)) {
     return (
       <div className="p-5 space-y-6">
-        <div className="border border-emerald-200 bg-emerald-50/70 rounded-xl p-5 space-y-3">
-          <div className="flex items-center gap-2 text-[#16A34A] font-display font-semibold text-base">
-            <ShieldCheck className="w-5 h-5" aria-hidden="true" />
-            <span>Loan Application Submitted</span>
-          </div>
-          <p className="text-sm text-slate-700 leading-relaxed">
-            Thank you,{' '}
-            <span className="font-semibold">{application.signatureName}</span>.
-            Your application has been transmitted to Vehicle Financing Personal
-            Agent underwriting.
-          </p>
-          <div className="pt-2 border-t border-emerald-200/70 space-y-1 text-xs text-slate-700 font-mono-tabular">
-            <div className="flex justify-between">
-              <span className="text-slate-500 font-sans">Reference Code</span>
-              <span className="font-semibold text-slate-900">
-                {application.referenceCode}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500 font-sans">Confirmation ID</span>
-              <span className="font-semibold text-slate-900">
-                {application.submissionConfirmationCode}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500 font-sans">Submitted At</span>
-              <span>
-                {application.submittedAt
-                  ? new Date(application.submittedAt).toLocaleString()
-                  : '—'}
-              </span>
-            </div>
-          </div>
-        </div>
+        <DecisionSuiteProgressCard application={application} />
 
         {onRunFullDecisionWorkflow && (
           <div className="border border-slate-200 rounded-lg p-3.5 bg-white flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="font-display text-xs font-semibold text-slate-900">
-                Decision & Compliance Pipeline
+                Decision, Compliance & Closing Pipeline
               </div>
               <div className="text-[11px] text-slate-500 mt-0.5">
-                Underwriting · Title, Insurance, Appraisal, KYC, AML/AMC · Credit Approval
+                Vehicle & Collateral · Underwriting · Compliance · Credit Approval · Closing & Processing
               </div>
             </div>
             <button
@@ -862,13 +1978,26 @@ export const SubmitReviewTab: React.FC<SubmitReviewTabProps> = ({
               <span>
                 {anyAgentRunning
                   ? 'Running...'
-                  : underwriting || compliance || creditApproval
+                  : vehicleVerification ||
+                    underwriting ||
+                    compliance ||
+                    creditApproval ||
+                    closing
                   ? 'Re-run All Agents'
                   : 'Run Full Pipeline'}
               </span>
             </button>
           </div>
         )}
+
+        <VehicleVerificationReportView
+          vehicleVerification={vehicleVerification}
+          isVehicleVerifying={isVehicleVerifying}
+          vehicleVerificationError={vehicleVerificationError}
+          isSubmitted={true}
+          hasMinimumDataForPrecheck={true}
+          onRunVehicleVerification={onRunVehicleVerification}
+        />
 
         <UnderwritingReportView
           underwriting={underwriting}
@@ -897,6 +2026,21 @@ export const SubmitReviewTab: React.FC<SubmitReviewTabProps> = ({
           onRunCreditApproval={onRunCreditApproval}
         />
 
+        <ClosingProcessingReportView
+          closing={closing}
+          defaultSignerName={
+            application.signatureName || application.personal.fullName || ''
+          }
+          isClosingRunning={isClosingRunning}
+          closingError={closingError}
+          isSigningClosing={isSigningClosing}
+          closingSignError={closingSignError}
+          isSubmitted={true}
+          hasMinimumDataForPrecheck={true}
+          onRunClosingProcessing={onRunClosingProcessing}
+          onSignClosingDocuments={onSignClosingDocuments}
+        />
+
         <div className="border-t border-slate-200 pt-5 space-y-3 text-sm">
           <h3 className="font-display text-xs font-semibold text-slate-600">
             Submitted Auto Loan Summary
@@ -920,6 +2064,14 @@ export const SubmitReviewTab: React.FC<SubmitReviewTabProps> = ({
                   .join(' ') || '—'}
               </span>
             </div>
+            {application.loan.vehicleVin && (
+              <div className="flex justify-between">
+                <span className="text-slate-600">VIN</span>
+                <span className="font-mono-tabular font-medium text-slate-900">
+                  {application.loan.vehicleVin}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between">
               <span className="text-slate-600">Financed Amount</span>
               <span className="font-mono-tabular font-semibold text-slate-900">
@@ -1046,9 +2198,13 @@ export const SubmitReviewTab: React.FC<SubmitReviewTabProps> = ({
           Review, Underwriting & Submission
         </h2>
         <p className="text-xs text-slate-500 mt-0.5">
-          Run an underwriting pre-check or confirm every requirement below to submit
+          {application.autoSubmitSuppressed
+            ? 'Your draft is reopened for editing—run checks or sign below whenever you are ready to resubmit'
+            : 'Once all sections and documents are complete, the Customer Experience Agent automatically verifies the vehicle, submits your application, and runs Underwriting & Credit Decisioning'}
         </p>
       </div>
+
+      <DecisionSuiteProgressCard application={application} />
 
       {/* Readiness Checklist */}
       <div className="pt-4 border-t border-slate-200 space-y-2.5">
@@ -1093,15 +2249,15 @@ export const SubmitReviewTab: React.FC<SubmitReviewTabProps> = ({
         </ul>
       </div>
 
-      {/* Decision & Compliance Pipeline Orchestrator */}
+      {/* Decision, Compliance & Closing Pipeline Orchestrator */}
       {onRunFullDecisionWorkflow && (
         <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/70 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="font-display text-xs font-semibold text-slate-900">
-              Decision & Compliance Pipeline
+              Decision, Compliance & Closing Pipeline
             </div>
             <div className="text-[11px] text-slate-500 mt-0.5">
-              Run Underwriting, Compliance (Title/Insurance/Appraisal/KYC/AML), and Credit Approval
+              Run Vehicle & Collateral, Underwriting, Compliance, Credit Approval, and Closing & Processing
             </div>
           </div>
           <button
@@ -1118,13 +2274,27 @@ export const SubmitReviewTab: React.FC<SubmitReviewTabProps> = ({
             <span>
               {anyAgentRunning
                 ? 'Running...'
-                : underwriting || compliance || creditApproval
+                : vehicleVerification ||
+                  underwriting ||
+                  compliance ||
+                  creditApproval ||
+                  closing
                 ? 'Re-run All Agents'
                 : 'Run Full Pipeline'}
             </span>
           </button>
         </div>
       )}
+
+      {/* Pre-Submission Vehicle & Collateral Verification Agent */}
+      <VehicleVerificationReportView
+        vehicleVerification={vehicleVerification}
+        isVehicleVerifying={isVehicleVerifying}
+        vehicleVerificationError={vehicleVerificationError}
+        isSubmitted={false}
+        hasMinimumDataForPrecheck={hasMinimumDataForPrecheck}
+        onRunVehicleVerification={onRunVehicleVerification}
+      />
 
       {/* Pre-Submission Underwriting Agent Pre-Check */}
       <UnderwritingReportView
@@ -1156,6 +2326,21 @@ export const SubmitReviewTab: React.FC<SubmitReviewTabProps> = ({
         onRunCreditApproval={onRunCreditApproval}
       />
 
+      {/* Pre-Submission Closing & Processing Preview */}
+      <ClosingProcessingReportView
+        closing={closing}
+        defaultSignerName={
+          application.signatureName || application.personal.fullName || ''
+        }
+        isClosingRunning={isClosingRunning}
+        closingError={closingError}
+        isSigningClosing={isSigningClosing}
+        closingSignError={closingSignError}
+        isSubmitted={false}
+        hasMinimumDataForPrecheck={hasMinimumDataForPrecheck}
+        onRunClosingProcessing={onRunClosingProcessing}
+      />
+
       {/* Summary Table */}
       <div className="pt-4 border-t border-slate-200 space-y-2.5">
         <h3 className="text-xs font-semibold text-slate-500">
@@ -1180,6 +2365,14 @@ export const SubmitReviewTab: React.FC<SubmitReviewTabProps> = ({
                 .join(' ') || '—'}
             </span>
           </div>
+          {application.loan.vehicleVin && (
+            <div className="px-3.5 py-2.5 flex justify-between gap-4">
+              <span className="text-slate-500">VIN</span>
+              <span className="font-mono-tabular font-medium text-slate-900 text-right">
+                {application.loan.vehicleVin}
+              </span>
+            </div>
+          )}
           <div className="px-3.5 py-2.5 flex justify-between gap-4">
             <span className="text-slate-500">Employer</span>
             <span className="font-medium text-slate-900 text-right">

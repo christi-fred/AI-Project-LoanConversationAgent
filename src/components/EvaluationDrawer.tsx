@@ -76,7 +76,7 @@ export const EvaluationDrawer: React.FC<EvaluationDrawerProps> = ({
               id="eval-metrics-title"
               className="font-display text-base font-semibold text-slate-900"
             >
-              LLM Evaluation & Performance Telemetry
+              Customer Experience Agent · Evaluation Tracker
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Live agent quality, extraction fidelity, latency percentiles, token accounting, and groundedness audits
@@ -350,12 +350,16 @@ export const EvaluationDrawer: React.FC<EvaluationDrawerProps> = ({
                           <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
                             {turn.operation === 'chat_turn'
                               ? 'Chat Turn'
+                              : turn.operation === 'vehicle_verification'
+                              ? 'Vehicle Verify'
                               : turn.operation === 'underwriting_review'
                               ? 'Underwriting'
                               : turn.operation === 'credit_approval'
                               ? 'Credit Approval'
                               : turn.operation === 'compliance_management'
                               ? 'Compliance'
+                              : turn.operation === 'closing_processing'
+                              ? 'Closing & Docs'
                               : 'Doc Verify'}
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono-tabular tabular-nums text-slate-900 whitespace-nowrap">

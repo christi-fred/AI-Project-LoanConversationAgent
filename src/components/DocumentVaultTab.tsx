@@ -7,7 +7,11 @@ import {
   FileText,
   MessageSquare,
 } from 'lucide-react';
-import type { DocumentType, LoanApplication } from '../types/loan';
+import {
+  isSubmittedApplication,
+  type DocumentType,
+  type LoanApplication,
+} from '../types/loan';
 
 interface DocumentVaultTabProps {
   application: LoanApplication;
@@ -39,7 +43,7 @@ export const DocumentVaultTab: React.FC<DocumentVaultTabProps> = ({
   }, [focusedDoc]);
 
   const docs = Object.values(application.documents);
-  const isLocked = application.status === 'submitted';
+  const isLocked = isSubmittedApplication(application);
 
   const handleDrop = (e: React.DragEvent, docType: DocumentType) => {
     e.preventDefault();

@@ -6,22 +6,23 @@ import type {
   CreditApprovalStatus,
   CreditApprovalWorkflowStage,
   LoanApplication,
-} from '../src/types/loan.ts';
+} from '../../src/types/loan.ts';
 import {
   calculateLoanEstimate,
   emitEvent,
   getApplication,
+  recordTurnEvaluation,
   saveApplication,
-} from './store.ts';
-import { getBorrowingGuide } from './knowledgeBase.ts';
-import { recordTurnEvaluation } from './evaluationTracker.ts';
+} from '../customerExperienceAgent.ts';
+import { getBorrowingGuide } from '../knowledgeBase.ts';
 import {
+  FAST_MODEL,
   GeminiUpstreamError,
   generateContentWithRetry,
   getGeminiClient,
   parseGeminiError,
-} from './geminiClient.ts';
-import { runUnderwritingWorkflow } from './underwritingAgent.ts';
+} from '../geminiClient.ts';
+import { runUnderwritingWorkflow } from './underwriting.ts';
 
 function buildApprovalStages(
   activeIndex: number,
@@ -134,7 +135,7 @@ export async function runCreditApprovalWorkflow(
     const latest = getApplication(appId);
     if (!latest) return;
     latest.creditApproval = report;
-    saveApplication(latest);
+    saveApplication(latest, { persist: false, emitSync: true });
     emitEvent(appId, { type: 'credit_approval_sync', creditApproval: report });
   };
 
@@ -184,12 +185,10 @@ export async function runCreditApprovalWorkflow(
   };
   emitProgress(stage1);
 
-  await new Promise((r) => setTimeout(r, 250));
-
   const latestApp = getApplication(appId) ?? app;
   const currentUw = latestApp.underwriting ?? underwriting;
 
-  const creditPrompt = `You are the Senior Credit Approval Agent for Vehicle Financing Personal Agent.
+  const creditPrompt = `You are the Underwriting & Credit Decisioning Agent (Credit Approval module) for Vehicle Financing Personal Agent.
 Review the Underwriting Agent report, any existing Conditions & Compliance report, and the borrower application to issue a formal Credit Approval determination.
 
 Application Reference: ${latestApp.referenceCode} (${latestApp.status})
@@ -226,48 +225,52 @@ Credit Approval Rules:
 
   try {
     const ai = getGeminiClient();
-    const response = await generateContentWithRetry(ai, {
-      contents: [{ role: 'user', parts: [{ text: creditPrompt }] }],
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            decision: {
-              type: Type.STRING,
-              description:
-                'Strictly one of: final_approved, approved_subject_to_conditions, deferred, declined.',
+    const response = await generateContentWithRetry(
+      ai,
+      {
+        contents: [{ role: 'user', parts: [{ text: creditPrompt }] }],
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              decision: {
+                type: Type.STRING,
+                description:
+                  'Strictly one of: final_approved, approved_subject_to_conditions, deferred, declined.',
+              },
+              approvedAmount: {
+                type: Type.NUMBER,
+                nullable: true,
+                description: 'Approved financed loan amount in USD.',
+              },
+              approvedApr: {
+                type: Type.NUMBER,
+                nullable: true,
+                description: 'Approved APR percentage.',
+              },
+              approvedTermMonths: {
+                type: Type.INTEGER,
+                nullable: true,
+                description: 'Approved repayment term in months.',
+              },
+              decisionRationale: {
+                type: Type.STRING,
+                description: '2-3 crisp sentences explaining credit approval decision.',
+              },
+              creditConditions: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: '0-4 conditions required prior to loan funding.',
+              },
             },
-            approvedAmount: {
-              type: Type.NUMBER,
-              nullable: true,
-              description: 'Approved financed loan amount in USD.',
-            },
-            approvedApr: {
-              type: Type.NUMBER,
-              nullable: true,
-              description: 'Approved APR percentage.',
-            },
-            approvedTermMonths: {
-              type: Type.INTEGER,
-              nullable: true,
-              description: 'Approved repayment term in months.',
-            },
-            decisionRationale: {
-              type: Type.STRING,
-              description: '2-3 crisp sentences explaining credit approval decision.',
-            },
-            creditConditions: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: '0-4 conditions required prior to loan funding.',
-            },
+            required: ['decision', 'decisionRationale', 'creditConditions'],
           },
-          required: ['decision', 'decisionRationale', 'creditConditions'],
         },
       },
-    });
+      { model: FAST_MODEL }
+    );
 
     const latencyMs = Math.round(performance.now() - startMs);
     const usage = response.usageMetadata;

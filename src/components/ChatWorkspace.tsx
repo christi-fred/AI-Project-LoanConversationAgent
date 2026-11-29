@@ -8,7 +8,11 @@ import {
   Loader2,
   ArrowRight,
 } from 'lucide-react';
-import type { DocumentType, LoanApplication } from '../types/loan';
+import {
+  isSubmittedApplication,
+  type DocumentType,
+  type LoanApplication,
+} from '../types/loan';
 import type { WorkspaceTab } from './TopBar';
 
 interface ChatWorkspaceProps {
@@ -95,10 +99,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       <div className="px-6 py-3.5 bg-white border-b border-slate-200 flex items-center justify-between gap-4 shrink-0">
         <div className="min-w-0">
           <h1 className="font-display text-sm font-semibold text-slate-900 truncate">
-            Auto Loan Specialist
+            Customer Experience Agent
           </h1>
           <p className="text-xs text-slate-500 truncate">
-            Share vehicle, income, or personal details, ask any auto financing question, or upload documents
+            Loan application, origination, document check, and vehicle verification in one workspace
           </p>
         </div>
         <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 shrink-0">
@@ -240,7 +244,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 {/* Ready to Submit inline prompt */}
                 {!isUser &&
                   msg.actionPrompt?.type === 'ready_to_submit' &&
-                  application.status !== 'submitted' && (
+                  !isSubmittedApplication(application) && (
                     <div className="mt-3">
                       <button
                         type="button"
@@ -347,7 +351,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={
-                application.status === 'submitted'
+                isSubmittedApplication(application)
                   ? 'Ask any follow-up questions about your submitted application...'
                   : 'Share your details, upload a file, or ask any question...'
               }

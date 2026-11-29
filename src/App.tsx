@@ -5,12 +5,13 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
-import type {
-  DocumentType,
-  EvaluationMetricsSummary,
-  LoanApplication,
-  LoanApplicationSummary,
-  StreamEvent,
+import {
+  isSubmittedApplication,
+  type DocumentType,
+  type EvaluationMetricsSummary,
+  type LoanApplication,
+  type LoanApplicationSummary,
+  type StreamEvent,
 } from './types/loan';
 import { TopBar, type WorkspaceTab } from './components/TopBar';
 import { ProgressSidebar } from './components/ProgressSidebar';
@@ -45,7 +46,7 @@ function mergeDraftIntoApplication(
       (draft.income && Object.keys(draft.income).length > 0) ||
       (draft.loan && Object.keys(draft.loan).length > 0)
   );
-  if (!hasDraft || app.status === 'submitted') return app;
+  if (!hasDraft || isSubmittedApplication(app)) return app;
 
   return {
     ...app,
@@ -112,6 +113,14 @@ export default function App() {
   );
   const [isComplianceRunning, setIsComplianceRunning] = useState(false);
   const [complianceError, setComplianceError] = useState<string | null>(null);
+  const [isVehicleVerifying, setIsVehicleVerifying] = useState(false);
+  const [vehicleVerificationError, setVehicleVerificationError] = useState<
+    string | null
+  >(null);
+  const [isClosingRunning, setIsClosingRunning] = useState(false);
+  const [closingError, setClosingError] = useState<string | null>(null);
+  const [isSigningClosing, setIsSigningClosing] = useState(false);
+  const [closingSignError, setClosingSignError] = useState<string | null>(null);
   const [isRunningDecisionPipeline, setIsRunningDecisionPipeline] =
     useState(false);
   const [isCreatingNew, setIsCreatingNew] = useState(false);
@@ -282,6 +291,9 @@ export default function App() {
       setUnderwritingError(null);
       setCreditApprovalError(null);
       setComplianceError(null);
+      setVehicleVerificationError(null);
+      setClosingError(null);
+      setClosingSignError(null);
       pendingDraftRef.current = {};
 
       try {
@@ -371,7 +383,22 @@ export default function App() {
       try {
         const parsed = JSON.parse(event.data) as StreamEvent;
         if (parsed.type === 'application_sync') {
+          const currentApp = latestApplicationRef.current;
+          const prevWasSubmitted = isSubmittedApplication(currentApp);
+          const nextIsSubmitted = isSubmittedApplication(parsed.application);
+          if (
+            currentApp &&
+            currentApp.updatedAt === parsed.application.updatedAt &&
+            currentApp.status === parsed.application.status &&
+            currentApp.metrics.completionPercent ===
+              parsed.application.metrics.completionPercent
+          ) {
+            return;
+          }
           setApplication(parsed.application);
+          if (currentApp && !prevWasSubmitted && nextIsSubmitted) {
+            setActiveTab('submit');
+          }
           void fetchApplications();
         } else if (parsed.type === 'document_progress') {
           setApplication((prev) => {
@@ -405,6 +432,10 @@ export default function App() {
               messages: [...prev.messages, parsed.message],
             };
           });
+        } else if (parsed.type === 'vehicle_verification_sync') {
+          setApplication((prev) =>
+            prev ? { ...prev, vehicleVerification: parsed.vehicleVerification } : prev
+          );
         } else if (parsed.type === 'underwriting_sync') {
           setApplication((prev) =>
             prev ? { ...prev, underwriting: parsed.underwriting } : prev
@@ -416,6 +447,10 @@ export default function App() {
         } else if (parsed.type === 'compliance_sync') {
           setApplication((prev) =>
             prev ? { ...prev, compliance: parsed.compliance } : prev
+          );
+        } else if (parsed.type === 'closing_sync') {
+          setApplication((prev) =>
+            prev ? { ...prev, closing: parsed.closing } : prev
           );
         } else if (parsed.type === 'evaluation_sync') {
           setEvalSummary(parsed.summary);
@@ -467,7 +502,7 @@ export default function App() {
     const latestCurrent = await flushCurrentDraftToServer();
     if (
       latestCurrent &&
-      latestCurrent.status !== 'submitted' &&
+      !isSubmittedApplication(latestCurrent) &&
       latestCurrent.status !== 'abandoned' &&
       hasLocalApplicationActivity(latestCurrent)
     ) {
@@ -507,6 +542,9 @@ export default function App() {
     setUnderwritingError(null);
     setCreditApprovalError(null);
     setComplianceError(null);
+    setVehicleVerificationError(null);
+    setClosingError(null);
+    setClosingSignError(null);
 
     if (application && summary.id === application.id) {
       setActiveTab(summary.isComplete ? 'submit' : 'application');
@@ -538,7 +576,7 @@ export default function App() {
         setEvalSummary(data.summary);
       }
       setActiveTab(
-        data.application.status === 'submitted'
+        isSubmittedApplication(data.application)
           ? 'submit'
           : data.application.status === 'awaiting_documents'
           ? 'documents'
@@ -634,7 +672,12 @@ export default function App() {
         throw new Error(message);
       }
 
+      const prevApp = latestApplicationRef.current;
+      const prevWasSubmitted = isSubmittedApplication(prevApp);
       setApplication(data.application);
+      if (prevApp && !prevWasSubmitted && isSubmittedApplication(data.application)) {
+        setActiveTab('submit');
+      }
     } catch (err) {
       setChatError(
         err instanceof Error ? err.message : 'Unable to send message.'
@@ -872,20 +915,130 @@ export default function App() {
     }
   };
 
+  const handleRunVehicleVerification = async () => {
+    if (!application || isVehicleVerifying || isRunningDecisionPipeline) return;
+    setIsVehicleVerifying(true);
+    setVehicleVerificationError(null);
+
+    try {
+      const res = await fetch(
+        `/api/applications/${application.id}/vehicle-verification`,
+        {
+          method: 'POST',
+        }
+      );
+      const data = await safeReadJson<{
+        application?: LoanApplication;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.application) {
+        throw new Error(
+          data.error || 'Unable to run vehicle and collateral verification.'
+        );
+      }
+      saveLocalApplication(data.application);
+      setApplication(data.application);
+      void fetchApplications();
+      void fetchEvaluations();
+    } catch (err) {
+      setVehicleVerificationError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to run vehicle and collateral verification.'
+      );
+    } finally {
+      setIsVehicleVerifying(false);
+    }
+  };
+
+  const handleRunClosingProcessing = async () => {
+    if (!application || isClosingRunning || isRunningDecisionPipeline) return;
+    setIsClosingRunning(true);
+    setClosingError(null);
+
+    try {
+      const res = await fetch(`/api/applications/${application.id}/closing`, {
+        method: 'POST',
+      });
+      const data = await safeReadJson<{
+        application?: LoanApplication;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.application) {
+        throw new Error(
+          data.error || 'Unable to run closing and processing workflow.'
+        );
+      }
+      saveLocalApplication(data.application);
+      setApplication(data.application);
+      void fetchApplications();
+      void fetchEvaluations();
+    } catch (err) {
+      setClosingError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to run closing and processing workflow.'
+      );
+    } finally {
+      setIsClosingRunning(false);
+    }
+  };
+
+  const handleSignClosingDocuments = async (signerName: string) => {
+    if (!application || isSigningClosing) return;
+    setIsSigningClosing(true);
+    setClosingSignError(null);
+
+    try {
+      const res = await fetch(
+        `/api/applications/${application.id}/closing/sign`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ signerName }),
+        }
+      );
+      const data = await safeReadJson<{
+        application?: LoanApplication;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.application) {
+        throw new Error(
+          data.error || 'Unable to record closing document signature.'
+        );
+      }
+      saveLocalApplication(data.application);
+      setApplication(data.application);
+      void fetchApplications();
+    } catch (err) {
+      setClosingSignError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to record closing document signature.'
+      );
+    } finally {
+      setIsSigningClosing(false);
+    }
+  };
+
   const handleRunFullDecisionWorkflow = async () => {
     if (
       !application ||
       isRunningDecisionPipeline ||
+      isVehicleVerifying ||
       isUnderwriting ||
       isComplianceRunning ||
-      isCreditApproving
+      isCreditApproving ||
+      isClosingRunning
     ) {
       return;
     }
     setIsRunningDecisionPipeline(true);
+    setVehicleVerificationError(null);
     setUnderwritingError(null);
     setComplianceError(null);
     setCreditApprovalError(null);
+    setClosingError(null);
 
     try {
       const res = await fetch(
@@ -965,6 +1118,7 @@ export default function App() {
     <div className="h-screen flex flex-col bg-[#F8FAFC] text-slate-900 overflow-hidden">
       <TopBar
         activeTab={activeTab}
+        isSubmitted={isSubmittedApplication(application)}
         onSelectTab={handleSelectTab}
         onOpenApplications={() => setIsAppsOpen(true)}
         savedAppsCount={savedCounts.total}
@@ -1073,7 +1227,7 @@ export default function App() {
         >
           {/* Segmented Tabs */}
           <div className="p-3 border-b border-slate-200 bg-slate-50/60 shrink-0">
-            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+            <div className="grid grid-cols-[0.82fr_1.03fr_1.35fr] gap-1 p-1 bg-slate-100 rounded-lg">
               <button
                 type="button"
                 onClick={() => setActiveTab('application')}
@@ -1106,9 +1260,9 @@ export default function App() {
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {application.status === 'submitted'
-                  ? 'Decision Suite'
-                  : 'Review & Submit'}
+                {isSubmittedApplication(application)
+                  ? `Decision Suite (${application.metrics.completionPercent}%)`
+                  : `Review & Submit (${application.metrics.completionPercent}%)`}
               </button>
             </div>
           </div>
@@ -1142,14 +1296,23 @@ export default function App() {
                 submitError={submitError}
                 isUnderwriting={isUnderwriting}
                 underwritingError={underwritingError}
+                isVehicleVerifying={isVehicleVerifying}
+                vehicleVerificationError={vehicleVerificationError}
                 isCreditApproving={isCreditApproving}
                 creditApprovalError={creditApprovalError}
                 isComplianceRunning={isComplianceRunning}
                 complianceError={complianceError}
+                isClosingRunning={isClosingRunning}
+                closingError={closingError}
+                isSigningClosing={isSigningClosing}
+                closingSignError={closingSignError}
                 isRunningDecisionPipeline={isRunningDecisionPipeline}
+                onRunVehicleVerification={handleRunVehicleVerification}
                 onRunUnderwriting={handleRunUnderwriting}
                 onRunCompliance={handleRunCompliance}
                 onRunCreditApproval={handleRunCreditApproval}
+                onRunClosingProcessing={handleRunClosingProcessing}
+                onSignClosingDocuments={handleSignClosingDocuments}
                 onRunFullDecisionWorkflow={handleRunFullDecisionWorkflow}
                 onSubmitApplication={handleSubmitApplication}
                 onUnsubmitApplication={handleUnsubmitApplication}

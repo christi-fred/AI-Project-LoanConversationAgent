@@ -7,21 +7,22 @@ import type {
   UnderwritingReport,
   UnderwritingStatus,
   UnderwritingWorkflowStage,
-} from '../src/types/loan.ts';
+} from '../../src/types/loan.ts';
 import {
   calculateLoanEstimate,
   emitEvent,
   getApplication,
+  recordTurnEvaluation,
   saveApplication,
-} from './store.ts';
-import { getBorrowingGuide } from './knowledgeBase.ts';
-import { recordTurnEvaluation } from './evaluationTracker.ts';
+} from '../customerExperienceAgent.ts';
+import { getBorrowingGuide } from '../knowledgeBase.ts';
 import {
+  FAST_MODEL,
   GeminiUpstreamError,
   generateContentWithRetry,
   getGeminiClient,
   parseGeminiError,
-} from './geminiClient.ts';
+} from '../geminiClient.ts';
 
 function formatMoney(val: number | null): string {
   if (val === null) return 'Not provided';
@@ -177,6 +178,10 @@ export function evaluateUnderwritingPolicyChecks(
     vehicleNote = `Vehicle exceeds ${
       loanTypeRule?.name ?? 'program'
     } collateral limits (max ${maxAge} yrs old, ${maxMileage.toLocaleString()} mi).`;
+  } else if (app.vehicleVerification?.titleBrandStatus === 'Branded / Salvage / Rebuilt Risk') {
+    vehicleStatus = 'fail';
+    vehicleNote =
+      'Vehicle & Collateral Verification identified a salvage, rebuilt, or branded title risk; collateral is ineligible without clean unbranded title documentation.';
   } else if (vehicleMileage === null && loan.loanPurpose !== 'New Vehicle Purchase') {
     vehicleStatus = 'warning';
     vehicleNote =
@@ -362,7 +367,7 @@ export async function runUnderwritingWorkflow(
     const latest = getApplication(appId);
     if (!latest) return;
     latest.underwriting = report;
-    saveApplication(latest);
+    saveApplication(latest, { persist: false, emitSync: true });
     emitEvent(appId, { type: 'underwriting_sync', underwriting: report });
   };
 
@@ -398,8 +403,6 @@ export async function runUnderwritingWorkflow(
   };
   emitProgress(stage1Report);
 
-  await new Promise((r) => setTimeout(r, 300));
-
   // Stage 2: Deterministic Policy & Guideline Audit
   const currentApp = getApplication(appId) ?? initialApp;
   const policyChecks = evaluateUnderwritingPolicyChecks(currentApp);
@@ -434,7 +437,13 @@ export async function runUnderwritingWorkflow(
     verificationNote: d.verificationNote ?? null,
   }));
 
-  const underwritingPrompt = `You are the Senior Auto Loan Underwriting Agent for Vehicle Financing Personal Agent.
+  const matchingLoanType = guide.loanTypes.find(
+    (lt) =>
+      lt.name.toLowerCase() ===
+      (currentApp.loan.loanPurpose || '').toLowerCase()
+  );
+
+  const underwritingPrompt = `You are the Underwriting & Credit Decisioning Agent (Underwriting module) for Vehicle Financing Personal Agent.
 Evaluate this auto loan file strictly against the deterministic policy checks and program guidelines from data/borrowing-guide.json.
 
 Application Snapshot (${currentApp.referenceCode}):
@@ -455,12 +464,23 @@ Application Snapshot (${currentApp.referenceCode}):
     estimatedMonthlyPayment: currentApp.metrics.estimatedMonthlyPayment,
   })}
 - Document Verification Evidence: ${JSON.stringify(docEvidence)}
+- Vehicle & Collateral Verification Summary: ${
+    currentApp.vehicleVerification
+      ? JSON.stringify({
+          status: currentApp.vehicleVerification.statusLabel,
+          vinValidated: currentApp.vehicleVerification.vinValidated,
+          titleBrandStatus: currentApp.vehicleVerification.titleBrandStatus,
+          valuation: currentApp.vehicleVerification.valuation,
+          conditions: currentApp.vehicleVerification.conditions,
+        })
+      : 'Not yet executed'
+  }
 - Deterministic Policy Audit Results: ${JSON.stringify(policyChecks)}
 - Program Limits & Guidelines Reference: ${JSON.stringify({
     loanLimits: guide.loanLimits,
     dtiGuidelines: guide.dtiGuidelines,
     ltvGuidelines: guide.ltvGuidelines,
-    loanTypes: guide.loanTypes,
+    loanTypes: matchingLoanType ? [matchingLoanType] : guide.loanTypes,
   })}
 
 Underwriting Decision Rules (MUST OBEY):
@@ -472,11 +492,13 @@ Underwriting Decision Rules (MUST OBEY):
 
   try {
     const ai = getGeminiClient();
-    const response = await generateContentWithRetry(ai, {
-      contents: [{ role: 'user', parts: [{ text: underwritingPrompt }] }],
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
+    const response = await generateContentWithRetry(
+      ai,
+      {
+        contents: [{ role: 'user', parts: [{ text: underwritingPrompt }] }],
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -534,8 +556,10 @@ Underwriting Decision Rules (MUST OBEY):
             'stipulations',
           ],
         },
+        },
       },
-    });
+      { model: FAST_MODEL }
+    );
 
     const latencyMs = Math.round(performance.now() - reportStart);
     const usage = response.usageMetadata;

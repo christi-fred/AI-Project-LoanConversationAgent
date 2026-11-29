@@ -2,10 +2,14 @@ import {
   type GenerateContentParameters,
   type GenerateContentResponse,
   GoogleGenAI,
+  ThinkingLevel,
 } from '@google/genai';
 
-const PRIMARY_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+export const PRIMARY_MODEL = 'gemini-4-hydrogen';
+export const FAST_MODEL = 'gemini-3.1-flash-lite';
+
+let cachedClient: GoogleGenAI | null = null;
+let cachedApiKey: string | undefined;
 
 export class GeminiUpstreamError extends Error {
   httpStatus: number;
@@ -149,15 +153,41 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function normalizeRequestForModel(
+  request: Omit<GenerateContentParameters, 'model'>,
+  model: string
+): Omit<GenerateContentParameters, 'model'> {
+  const thinkingLevel = request.config?.thinkingConfig?.thinkingLevel;
+  // gemini-4-* models do not support ThinkingLevel.MINIMAL (returns 400); use ThinkingLevel.LOW on fallback.
+  if (model.startsWith('gemini-4-') && thinkingLevel === ThinkingLevel.MINIMAL) {
+    return {
+      ...request,
+      config: {
+        ...request.config,
+        thinkingConfig: {
+          ...request.config?.thinkingConfig,
+          thinkingLevel: ThinkingLevel.LOW,
+        },
+      },
+    };
+  }
+  return request;
+}
+
 export async function generateContentWithRetry(
   ai: GoogleGenAI,
-  request: Omit<GenerateContentParameters, 'model'>
+  request: Omit<GenerateContentParameters, 'model'>,
+  options: { model?: string; fallbackModel?: string } = {}
 ): Promise<GenerateContentResponse> {
+  const preferredModel = options.model ?? PRIMARY_MODEL;
+  const fallbackModel =
+    options.fallbackModel ??
+    (preferredModel === FAST_MODEL ? PRIMARY_MODEL : FAST_MODEL);
+
   const attempts: Array<{ model: string; delayBeforeMs: number }> = [
-    { model: PRIMARY_MODEL, delayBeforeMs: 0 },
-    { model: PRIMARY_MODEL, delayBeforeMs: 700 },
-    { model: FALLBACK_MODEL, delayBeforeMs: 400 },
-    { model: FALLBACK_MODEL, delayBeforeMs: 1400 },
+    { model: preferredModel, delayBeforeMs: 0 },
+    { model: fallbackModel, delayBeforeMs: 120 },
+    { model: preferredModel, delayBeforeMs: 450 },
   ];
 
   let lastParsed: ParsedApiError | null = null;
@@ -165,13 +195,14 @@ export async function generateContentWithRetry(
   for (let i = 0; i < attempts.length; i++) {
     const { model, delayBeforeMs } = attempts[i];
     if (delayBeforeMs > 0) {
-      const jitter = Math.floor(Math.random() * 250);
+      const jitter = Math.floor(Math.random() * 100);
       await sleep(delayBeforeMs + jitter);
     }
 
     try {
+      const normalizedRequest = normalizeRequestForModel(request, model);
       return await ai.models.generateContent({
-        ...request,
+        ...normalizedRequest,
         model,
       });
     } catch (err) {
@@ -185,7 +216,7 @@ export async function generateContentWithRetry(
         });
       }
       console.warn(
-        `Gemini call failed on ${model} (${parsed.httpStatus} ${parsed.code}); retrying...`
+        `Gemini call failed on ${model} (${parsed.httpStatus} ${parsed.code}); failing over...`
       );
     }
   }
@@ -209,7 +240,11 @@ export function getGeminiClient(): GoogleGenAI {
       { httpStatus: 500, code: 'MISSING_API_KEY', retryable: false }
     );
   }
-  return new GoogleGenAI({
+  if (cachedClient && cachedApiKey === apiKey) {
+    return cachedClient;
+  }
+  cachedApiKey = apiKey;
+  cachedClient = new GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
@@ -217,4 +252,5 @@ export function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+  return cachedClient;
 }

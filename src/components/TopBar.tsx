@@ -5,6 +5,7 @@ export type WorkspaceTab = 'application' | 'documents' | 'submit';
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
+  isSubmitted?: boolean;
   onSelectTab: (tab: WorkspaceTab) => void;
   onOpenApplications: () => void;
   savedAppsCount: number;
@@ -16,6 +17,7 @@ interface TopBarProps {
 
 export const TopBar: React.FC<TopBarProps> = ({
   activeTab,
+  isSubmitted = false,
   onSelectTab,
   onOpenApplications,
   savedAppsCount,
@@ -74,7 +76,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               : 'border-transparent hover:text-slate-900 hover:border-slate-300'
           }`}
         >
-          Review & Submit
+          {isSubmitted ? 'Decision Suite' : 'Review & Submit'}
         </button>
         <button
           type="button"

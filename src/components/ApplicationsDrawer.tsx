@@ -8,7 +8,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { ApplicationStatus, LoanApplicationSummary } from '../types/loan';
+import {
+  APPLICATION_STATUS_LABELS,
+  type ApplicationStatus,
+  type LoanApplicationSummary,
+} from '../types/loan';
 
 interface ApplicationsDrawerProps {
   isOpen: boolean;
@@ -28,18 +32,71 @@ const STATUS_META: Record<
   ApplicationStatus,
   { label: string; colorClass: string }
 > = {
-  submitted: { label: 'Submitted (Complete)', colorClass: 'text-[#15803D]' },
-  ready_to_submit: { label: 'Ready to Submit', colorClass: 'text-[#0F4C81]' },
-  awaiting_documents: {
-    label: 'Awaiting Documents',
-    colorClass: 'text-[#0F4C81]',
-  },
+  draft: { label: APPLICATION_STATUS_LABELS.draft, colorClass: 'text-slate-500' },
   collecting_details: {
-    label: 'Collecting Details',
+    label: APPLICATION_STATUS_LABELS.collecting_details,
     colorClass: 'text-slate-700',
   },
-  draft: { label: 'Draft', colorClass: 'text-slate-500' },
-  abandoned: { label: 'Saved Incomplete', colorClass: 'text-[#B45309]' },
+  awaiting_documents: {
+    label: APPLICATION_STATUS_LABELS.awaiting_documents,
+    colorClass: 'text-[#0F4C81]',
+  },
+  verifying_vehicle: {
+    label: APPLICATION_STATUS_LABELS.verifying_vehicle,
+    colorClass: 'text-[#0F4C81]',
+  },
+  ready_to_submit: {
+    label: APPLICATION_STATUS_LABELS.ready_to_submit,
+    colorClass: 'text-[#0F4C81]',
+  },
+  submitted: {
+    label: APPLICATION_STATUS_LABELS.submitted,
+    colorClass: 'text-[#15803D]',
+  },
+  underwriting_review: {
+    label: APPLICATION_STATUS_LABELS.underwriting_review,
+    colorClass: 'text-[#0F4C81]',
+  },
+  compliance_review: {
+    label: APPLICATION_STATUS_LABELS.compliance_review,
+    colorClass: 'text-[#0F4C81]',
+  },
+  credit_approval_review: {
+    label: APPLICATION_STATUS_LABELS.credit_approval_review,
+    colorClass: 'text-[#0F4C81]',
+  },
+  approved: {
+    label: APPLICATION_STATUS_LABELS.approved,
+    colorClass: 'text-[#15803D]',
+  },
+  conditionally_approved: {
+    label: APPLICATION_STATUS_LABELS.conditionally_approved,
+    colorClass: 'text-[#0F4C81]',
+  },
+  closing_review: {
+    label: APPLICATION_STATUS_LABELS.closing_review,
+    colorClass: 'text-[#0F4C81]',
+  },
+  awaiting_closing_signature: {
+    label: APPLICATION_STATUS_LABELS.awaiting_closing_signature,
+    colorClass: 'text-[#0F4C81]',
+  },
+  closing_complete: {
+    label: APPLICATION_STATUS_LABELS.closing_complete,
+    colorClass: 'text-[#15803D]',
+  },
+  manual_review: {
+    label: APPLICATION_STATUS_LABELS.manual_review,
+    colorClass: 'text-[#B45309]',
+  },
+  declined: {
+    label: APPLICATION_STATUS_LABELS.declined,
+    colorClass: 'text-[#DC2626]',
+  },
+  abandoned: {
+    label: APPLICATION_STATUS_LABELS.abandoned,
+    colorClass: 'text-[#B45309]',
+  },
 };
 
 function formatCurrency(val: number | null): string {
@@ -231,7 +288,7 @@ export const ApplicationsDrawer: React.FC<ApplicationsDrawerProps> = ({
               </div>
               <p className="text-xs text-slate-500">
                 {counts.total === 0
-                  ? 'Start chatting with the Auto Loan Specialist or fill in any section to automatically save your application.'
+                  ? 'Start chatting with the Customer Experience Agent or fill in any section to automatically save your application.'
                   : 'Try switching tabs or clearing your search query.'}
               </p>
             </div>
@@ -321,16 +378,31 @@ export const ApplicationsDrawer: React.FC<ApplicationsDrawerProps> = ({
                       </div>
 
                       {(item.submissionConfirmationCode ||
+                        item.vehicleVerificationLabel ||
                         item.underwritingDecisionLabel ||
                         item.complianceLabel ||
-                        item.creditApprovalLabel) && (
+                        item.creditApprovalLabel ||
+                        item.closingLabel) && (
                         <div className="text-xs font-mono-tabular text-[#15803D] flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           {item.submissionConfirmationCode && (
                             <span>Confirmation: {item.submissionConfirmationCode}</span>
                           )}
-                          {item.underwritingDecisionLabel && (
+                          {item.vehicleVerificationLabel && (
                             <>
                               {item.submissionConfirmationCode && (
+                                <span className="text-slate-300" aria-hidden="true">
+                                  ·
+                                </span>
+                              )}
+                              <span className="font-sans font-medium text-slate-700">
+                                Vehicle: {item.vehicleVerificationLabel}
+                              </span>
+                            </>
+                          )}
+                          {item.underwritingDecisionLabel && (
+                            <>
+                              {(item.submissionConfirmationCode ||
+                                item.vehicleVerificationLabel) && (
                                 <span className="text-slate-300" aria-hidden="true">
                                   ·
                                 </span>
@@ -343,6 +415,7 @@ export const ApplicationsDrawer: React.FC<ApplicationsDrawerProps> = ({
                           {item.complianceLabel && (
                             <>
                               {(item.submissionConfirmationCode ||
+                                item.vehicleVerificationLabel ||
                                 item.underwritingDecisionLabel) && (
                                 <span className="text-slate-300" aria-hidden="true">
                                   ·
@@ -356,6 +429,7 @@ export const ApplicationsDrawer: React.FC<ApplicationsDrawerProps> = ({
                           {item.creditApprovalLabel && (
                             <>
                               {(item.submissionConfirmationCode ||
+                                item.vehicleVerificationLabel ||
                                 item.underwritingDecisionLabel ||
                                 item.complianceLabel) && (
                                 <span className="text-slate-300" aria-hidden="true">
@@ -364,6 +438,22 @@ export const ApplicationsDrawer: React.FC<ApplicationsDrawerProps> = ({
                               )}
                               <span className="font-sans font-medium text-[#15803D]">
                                 Approval: {item.creditApprovalLabel}
+                              </span>
+                            </>
+                          )}
+                          {item.closingLabel && (
+                            <>
+                              {(item.submissionConfirmationCode ||
+                                item.vehicleVerificationLabel ||
+                                item.underwritingDecisionLabel ||
+                                item.complianceLabel ||
+                                item.creditApprovalLabel) && (
+                                <span className="text-slate-300" aria-hidden="true">
+                                  ·
+                                </span>
+                              )}
+                              <span className="font-sans font-medium text-[#0F4C81]">
+                                Closing: {item.closingLabel}
                               </span>
                             </>
                           )}

@@ -74,6 +74,9 @@ export interface LoanFaqData {
   faqs: LoanFaqItem[];
 }
 
+let cachedBorrowingGuide: BorrowingGuideData | null = null;
+let cachedLoanFaqs: LoanFaqData | null = null;
+
 function resolveDataFile(filename: string): string {
   const candidates = [
     path.resolve(process.cwd(), 'data', filename),
@@ -88,15 +91,19 @@ function resolveDataFile(filename: string): string {
 }
 
 export function getBorrowingGuide(): BorrowingGuideData {
+  if (cachedBorrowingGuide) return cachedBorrowingGuide;
   const filePath = resolveDataFile('borrowing-guide.json');
   const raw = fs.readFileSync(filePath, 'utf-8');
-  return JSON.parse(raw) as BorrowingGuideData;
+  cachedBorrowingGuide = JSON.parse(raw) as BorrowingGuideData;
+  return cachedBorrowingGuide;
 }
 
 export function getLoanFaqs(): LoanFaqData {
+  if (cachedLoanFaqs) return cachedLoanFaqs;
   const filePath = resolveDataFile('loan-faq.json');
   const raw = fs.readFileSync(filePath, 'utf-8');
-  return JSON.parse(raw) as LoanFaqData;
+  cachedLoanFaqs = JSON.parse(raw) as LoanFaqData;
+  return cachedLoanFaqs;
 }
 
 export function getBorrowingGuideSection(

@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Circle } from 'lucide-react';
-import type { LoanApplication } from '../types/loan';
+import {
+  isSubmittedApplication,
+  type LoanApplication,
+} from '../types/loan';
 
 export type ApplicationFormPatch = {
   personal?: Partial<LoanApplication['personal']>;
@@ -51,7 +54,7 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
   onSavePatchRef.current = onSavePatch;
   onDraftChangeRef.current = onDraftChange;
 
-  const isLocked = application.status === 'submitted';
+  const isLocked = isSubmittedApplication(application);
 
   const flushPendingPatch = useCallback(async () => {
     if (debounceTimerRef.current) {
@@ -129,7 +132,7 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
     } else {
       debounceTimerRef.current = setTimeout(() => {
         void flushPendingPatch();
-      }, 500);
+      }, 180);
     }
   };
 
@@ -530,6 +533,25 @@ export const ApplicationRecordTab: React.FC<ApplicationRecordTabProps> = ({
               onBlur={() => void flushPendingPatch()}
               placeholder="15000"
               className={`${inputClass} font-mono-tabular`}
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block text-xs text-slate-600 mb-1">
+              VIN (17 Characters, Optional)
+            </label>
+            <input
+              type="text"
+              maxLength={17}
+              disabled={isLocked}
+              value={loan.vehicleVin ?? ''}
+              onChange={(e) => {
+                const val = e.target.value.toUpperCase();
+                setLoan({ ...loan, vehicleVin: val });
+                stagePatch({ loan: { vehicleVin: val } });
+              }}
+              onBlur={() => void flushPendingPatch()}
+              placeholder="e.g. 1HGCV1F30JA000001"
+              className={`${inputClass} font-mono-tabular uppercase`}
             />
           </div>
           <div>

@@ -1,10 +1,11 @@
 import crypto from 'node:crypto';
-import type {
-  EvaluationMetricsSummary,
-  LoanApplication,
-  TurnEvaluationRecord,
-} from '../src/types/loan.ts';
-import { broadcastToAllClients, getAllApplications } from './store.ts';
+import {
+  isSubmittedApplication,
+  type EvaluationMetricsSummary,
+  type LoanApplication,
+  type TurnEvaluationRecord,
+} from '../../src/types/loan.ts';
+import { broadcastToAllClients, getAllApplications } from './applicationStore.ts';
 
 const turnRecords: TurnEvaluationRecord[] = [];
 const extractedFieldHistory = new Map<string, Map<string, string>>();
@@ -65,7 +66,7 @@ export function auditAssistantResponseForHallucination(
 
   // 1. Check fabricated submission status
   if (
-    app.status !== 'submitted' &&
+    !isSubmittedApplication(app) &&
     (/\byour (?:auto )?loan application (?:has been|is now) (?:formally )?submitted\b/.test(
       lower
     ) ||
@@ -186,12 +187,12 @@ export function getEvaluationSummary(): EvaluationMetricsSummary {
     (app) =>
       app.messages.some((m) => m.role === 'user') ||
       app.metrics.completionPercent > 0 ||
-      app.status === 'submitted' ||
+      isSubmittedApplication(app) ||
       app.status === 'abandoned'
   );
 
-  const submittedCount = initiatedApps.filter(
-    (a) => a.status === 'submitted'
+  const submittedCount = initiatedApps.filter((a) =>
+    isSubmittedApplication(a)
   ).length;
   const abandonedCount = initiatedApps.filter(
     (a) => a.status === 'abandoned'

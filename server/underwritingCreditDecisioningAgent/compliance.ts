@@ -7,15 +7,20 @@ import type {
   ComplianceStatus,
   ComplianceWorkflowStage,
   LoanApplication,
-} from '../src/types/loan.ts';
-import { emitEvent, getApplication, saveApplication } from './store.ts';
-import { recordTurnEvaluation } from './evaluationTracker.ts';
+} from '../../src/types/loan.ts';
 import {
+  emitEvent,
+  getApplication,
+  recordTurnEvaluation,
+  saveApplication,
+} from '../customerExperienceAgent.ts';
+import {
+  FAST_MODEL,
   GeminiUpstreamError,
   generateContentWithRetry,
   getGeminiClient,
   parseGeminiError,
-} from './geminiClient.ts';
+} from '../geminiClient.ts';
 
 function formatMoney(val: number | null): string {
   if (val === null) return 'Not provided';
@@ -52,7 +57,13 @@ export function evaluateComplianceChecks(
     ? 'Upload and verify Registration & Payoff Quote with existing lienholder payoff details.'
     : 'Upload and verify Dealer Purchase Order / Bill of Sale with VIN and clean title confirmation.';
 
-  if (purchaseDoc.status === 'needs_review') {
+  if (app.vehicleVerification?.titleBrandStatus === 'Branded / Salvage / Rebuilt Risk') {
+    titleStatus = 'flagged';
+    titleDetail =
+      'Vehicle & Collateral Verification detected salvage, rebuilt, or branded title indicators; clean unbranded title verification required.';
+    titleAction =
+      'Provide clean NMVTIS / state DMV title certification confirming no salvage, rebuilt, flood, or branded title.';
+  } else if (purchaseDoc.status === 'needs_review') {
     titleStatus = 'flagged';
     titleDetail =
       purchaseDoc.verificationNote ||
@@ -422,7 +433,7 @@ export async function runComplianceWorkflow(
     const latest = getApplication(appId);
     if (!latest) return;
     latest.compliance = report;
-    saveApplication(latest);
+    saveApplication(latest, { persist: false, emitSync: true });
     emitEvent(appId, { type: 'compliance_sync', compliance: report });
   };
 
@@ -462,8 +473,6 @@ export async function runComplianceWorkflow(
   };
   emitProgress(stage1);
 
-  await new Promise((r) => setTimeout(r, 250));
-
   const currentApp = getApplication(appId) ?? initialApp;
   const latestChecks = evaluateComplianceChecks(currentApp);
   const clearedCount = latestChecks.filter((c) => c.status === 'cleared').length;
@@ -476,7 +485,7 @@ export async function runComplianceWorkflow(
     deterministicStatus = 'action_required';
   }
 
-  const prompt = `You are the Conditions & Compliance Management Agent for Vehicle Financing Personal Agent.
+  const prompt = `You are the Underwriting & Credit Decisioning Agent (Conditions & Compliance module) for Vehicle Financing Personal Agent.
 Synthesize an authoritative compliance and closing-conditions summary covering Title, Insurance, Appraisal Ordering, KYC, and AML / Anti-Money Laundering (AMC) based strictly on the deterministic checks below.
 
 Application: ${currentApp.referenceCode} (${currentApp.status})
@@ -492,29 +501,33 @@ Instructions:
 
   try {
     const ai = getGeminiClient();
-    const response = await generateContentWithRetry(ai, {
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            summary: {
-              type: Type.STRING,
-              description:
-                '2-3 factual sentences summarizing Title, Insurance, Appraisal Ordering, KYC, and AML/AMC status.',
+    const response = await generateContentWithRetry(
+      ai,
+      {
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: {
+                type: Type.STRING,
+                description:
+                  '2-3 factual sentences summarizing Title, Insurance, Appraisal Ordering, KYC, and AML/AMC status.',
+              },
+              openConditions: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Actionable open conditions required prior to funding.',
+              },
             },
-            openConditions: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: 'Actionable open conditions required prior to funding.',
-            },
+            required: ['summary', 'openConditions'],
           },
-          required: ['summary', 'openConditions'],
         },
       },
-    });
+      { model: FAST_MODEL }
+    );
 
     const latencyMs = Math.round(performance.now() - startMs);
     const usage = response.usageMetadata;

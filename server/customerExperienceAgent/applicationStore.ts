@@ -2,16 +2,18 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Response } from 'express';
-import type {
-  CalculatedMetrics,
-  ChatMessage,
-  DocumentStatus,
-  DocumentType,
-  LoanApplication,
-  LoanApplicationSummary,
-  LoanDocument,
-  StreamEvent,
-} from '../src/types/loan.ts';
+import {
+  computeApplicationStageBreakdown,
+  isSubmittedApplication,
+  type CalculatedMetrics,
+  type ChatMessage,
+  type DocumentStatus,
+  type DocumentType,
+  type LoanApplication,
+  type LoanApplicationSummary,
+  type LoanDocument,
+  type StreamEvent,
+} from '../../src/types/loan.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const APPLICATIONS_FILE = path.join(DATA_DIR, 'applications.json');
@@ -27,9 +29,11 @@ export function hasApplicationActivity(app: LoanApplication): boolean {
     return true;
   }
   if (
+    app.vehicleVerification ||
     app.underwriting ||
     app.creditApproval ||
     app.compliance ||
+    app.closing ||
     app.signatureName ||
     app.submittedAt ||
     app.submissionConfirmationCode
@@ -70,6 +74,7 @@ export function hasApplicationActivity(app: LoanApplication): boolean {
 
   const hasLoan = Boolean(
     loan.loanPurpose.trim() ||
+      (loan.vehicleVin ?? '').trim() ||
       loan.vehicleYear !== null ||
       loan.vehicleMake.trim() ||
       loan.vehicleModel.trim() ||
@@ -84,12 +89,17 @@ export function hasApplicationActivity(app: LoanApplication): boolean {
   return hasPersonal || hasEmployment || hasIncome || hasLoan;
 }
 
+let dataDirEnsured = false;
+
 function persistApplicationsToDisk(): void {
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (!dataDirEnsured) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      dataDirEnsured = true;
+    }
     const records = Array.from(applications.values()).filter(hasApplicationActivity);
     const tmpFile = `${APPLICATIONS_FILE}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(records, null, 2), 'utf-8');
+    fs.writeFileSync(tmpFile, JSON.stringify(records), 'utf-8');
     fs.renameSync(tmpFile, APPLICATIONS_FILE);
   } catch (err) {
     console.error('Failed to persist applications to disk:', err);
@@ -220,47 +230,8 @@ export function calculateLoanEstimate(
 }
 
 export function recalculateMetrics(app: LoanApplication): LoanApplication {
-  const { personal, employment, income, loan, documents } = app;
-
-  const personalComplete = Boolean(
-    personal.fullName.trim() &&
-      personal.email.trim() &&
-      personal.phone.trim() &&
-      personal.dateOfBirth.trim() &&
-      personal.address.trim() &&
-      personal.cityStateZip.trim()
-  );
-
-  const isRetiredOrUnemployed =
-    employment.employmentStatus.toLowerCase().includes('retired') ||
-    employment.employmentStatus.toLowerCase().includes('unemployed');
-
-  const employmentComplete = Boolean(
-    employment.employmentStatus.trim() &&
-      (isRetiredOrUnemployed ||
-        (employment.employerName.trim() &&
-          employment.jobTitle.trim() &&
-          employment.yearsAtEmployer !== null))
-  );
-
-  const incomeComplete = Boolean(
-    income.annualGrossIncome !== null &&
-      income.annualGrossIncome > 0 &&
-      income.monthlyHousingPayment !== null &&
-      income.monthlyDebtObligations !== null
-  );
-
-  const loanComplete = Boolean(
-    loan.loanPurpose.trim() &&
-      loan.vehicleYear !== null &&
-      loan.vehicleYear >= 1990 &&
-      loan.vehicleMake.trim() &&
-      loan.vehicleModel.trim() &&
-      loan.requestedAmount !== null &&
-      loan.requestedAmount >= 2000 &&
-      loan.termMonths !== null &&
-      loan.termMonths >= 12
-  );
+  const { income, loan } = app;
+  const breakdown = computeApplicationStageBreakdown(app);
 
   let dtiRatioPercent: number | null = null;
   let dtiAssessment: CalculatedMetrics['dtiAssessment'] = 'Pending';
@@ -300,109 +271,21 @@ export function recalculateMetrics(app: LoanApplication): LoanApplication {
     ltvRatioPercent
   );
 
-  const requiredDocs = Object.values(documents).filter((d) => d.required);
-  const requiredDocsTotalCount = requiredDocs.length;
-  const requiredDocsVerifiedCount = requiredDocs.filter((d) => d.status === 'verified').length;
-
-  let fieldScore = 0;
-  const personalChecks = [
-    personal.fullName,
-    personal.email,
-    personal.phone,
-    personal.dateOfBirth,
-    personal.address,
-    personal.cityStateZip,
-  ];
-  fieldScore += personalChecks.filter((v) => v.trim().length > 0).length;
-
-  const employmentChecks = isRetiredOrUnemployed
-    ? [employment.employmentStatus, 'ok', 'ok']
-    : [
-        employment.employmentStatus,
-        employment.employerName,
-        employment.jobTitle,
-        employment.yearsAtEmployer !== null ? 'ok' : '',
-      ];
-  fieldScore += employmentChecks.filter((v) => String(v).trim().length > 0).length;
-
-  const incomeChecks = [
-    income.annualGrossIncome !== null && income.annualGrossIncome > 0 ? 'ok' : '',
-    income.monthlyHousingPayment !== null ? 'ok' : '',
-    income.monthlyDebtObligations !== null ? 'ok' : '',
-  ];
-  fieldScore += incomeChecks.filter((v) => v.length > 0).length;
-
-  const loanChecks = [
-    loan.loanPurpose,
-    loan.vehicleYear !== null ? 'ok' : '',
-    loan.vehicleMake,
-    loan.vehicleModel,
-    loan.requestedAmount !== null && loan.requestedAmount > 0 ? 'ok' : '',
-    loan.termMonths !== null && loan.termMonths > 0 ? 'ok' : '',
-  ];
-  fieldScore += loanChecks.filter((v) => String(v).trim().length > 0).length;
-
-  const totalFieldChecks =
-    personalChecks.length + employmentChecks.length + incomeChecks.length + loanChecks.length;
-  const dataProgress = (fieldScore / totalFieldChecks) * 65;
-
-  const docWeightEach = 30 / requiredDocsTotalCount;
-  let docProgress = 0;
-  for (const doc of requiredDocs) {
-    if (doc.status === 'verified') docProgress += docWeightEach;
-    else if (
-      doc.status === 'uploading' ||
-      doc.status === 'scanning' ||
-      doc.status === 'analyzing'
-    ) {
-      docProgress += docWeightEach * 0.5;
-    } else if (doc.status === 'needs_review') {
-      docProgress += docWeightEach * 0.65;
-    }
-  }
-
-  const readyToSubmit =
-    personalComplete &&
-    employmentComplete &&
-    incomeComplete &&
-    loanComplete &&
-    requiredDocsVerifiedCount === requiredDocsTotalCount;
-
-  let completionPercent = Math.round(dataProgress + docProgress);
-  if (app.status === 'submitted') {
-    completionPercent = 100;
-  } else if (readyToSubmit) {
-    completionPercent = Math.max(completionPercent, 95);
-  }
-
-  let nextStatus = app.status;
-  if (app.status !== 'submitted' && app.status !== 'abandoned') {
-    if (readyToSubmit) {
-      nextStatus = 'ready_to_submit';
-    } else if (personalComplete && employmentComplete && incomeComplete && loanComplete) {
-      nextStatus = 'awaiting_documents';
-    } else if (fieldScore > 0) {
-      nextStatus = 'collecting_details';
-    } else {
-      nextStatus = 'draft';
-    }
-  }
-
-  app.status = nextStatus;
+  app.status = breakdown.status;
   app.metrics = {
-    completionPercent: Math.min(100, completionPercent),
-    personalComplete,
-    employmentComplete,
-    incomeComplete,
-    loanComplete,
-    requiredDocsVerifiedCount,
-    requiredDocsTotalCount,
+    completionPercent: breakdown.completionPercent,
+    personalComplete: breakdown.personalComplete,
+    employmentComplete: breakdown.employmentComplete,
+    incomeComplete: breakdown.incomeComplete,
+    loanComplete: breakdown.loanComplete,
+    requiredDocsVerifiedCount: breakdown.requiredDocsVerifiedCount,
+    requiredDocsTotalCount: breakdown.requiredDocsTotalCount,
     estimatedApr,
     estimatedMonthlyPayment,
     dtiRatioPercent,
     dtiAssessment,
     ltvRatioPercent,
-    readyToSubmit,
+    readyToSubmit: breakdown.readyToSubmit,
   };
   app.updatedAt = new Date().toISOString();
   return app;
@@ -463,6 +346,7 @@ export function createApplication(): LoanApplication {
     },
     loan: {
       loanPurpose: '',
+      vehicleVin: '',
       vehicleYear: null,
       vehicleMake: '',
       vehicleModel: '',
@@ -518,13 +402,17 @@ export function toApplicationSummary(app: LoanApplication): LoanApplicationSumma
     id: app.id,
     referenceCode: app.referenceCode,
     status: app.status,
+    vehicleVerificationStatus: app.vehicleVerification?.status,
+    vehicleVerificationLabel: app.vehicleVerification?.statusLabel,
     underwritingStatus: app.underwriting?.status,
     underwritingDecisionLabel: app.underwriting?.decisionLabel,
     creditApprovalStatus: app.creditApproval?.status,
     creditApprovalLabel: app.creditApproval?.decisionLabel,
     complianceStatus: app.compliance?.status,
     complianceLabel: app.compliance?.statusLabel,
-    isComplete: app.status === 'submitted',
+    closingStatus: app.closing?.status,
+    closingLabel: app.closing?.statusLabel,
+    isComplete: isSubmittedApplication(app),
     createdAt: app.createdAt,
     updatedAt: app.updatedAt,
     submittedAt: app.submittedAt,
@@ -592,7 +480,7 @@ export function listApplicationSummaries(options?: {
 export function markApplicationAbandoned(id: string): LoanApplication | undefined {
   const app = applications.get(id);
   if (!app) return undefined;
-  if (app.status === 'submitted' || app.status === 'abandoned') {
+  if (isSubmittedApplication(app) || app.status === 'abandoned') {
     return app;
   }
   const hasUserInteraction = hasApplicationActivity(app);
@@ -623,14 +511,19 @@ export function resumeApplication(id: string): LoanApplication | undefined {
 export function unsubmitApplication(id: string): LoanApplication | undefined {
   const app = applications.get(id);
   if (!app) return undefined;
-  if (app.status !== 'submitted') {
+  if (!isSubmittedApplication(app)) {
     return app;
   }
 
   app.status = 'collecting_details';
+  app.autoSubmitSuppressed = true;
   delete app.submittedAt;
   delete app.submissionConfirmationCode;
   delete app.signatureName;
+  delete app.underwriting;
+  delete app.compliance;
+  delete app.creditApproval;
+  delete app.closing;
 
   app.messages.push({
     id: crypto.randomUUID(),
@@ -726,11 +619,18 @@ export function deleteApplication(id: string): boolean {
   return existed;
 }
 
-export function saveApplication(app: LoanApplication): LoanApplication {
+export function saveApplication(
+  app: LoanApplication,
+  options: { persist?: boolean; emitSync?: boolean } = {}
+): LoanApplication {
   recalculateMetrics(app);
   applications.set(app.id, app);
-  persistApplicationsToDisk();
-  emitEvent(app.id, { type: 'application_sync', application: app });
+  if (options.persist !== false) {
+    persistApplicationsToDisk();
+  }
+  if (options.emitSync !== false) {
+    emitEvent(app.id, { type: 'application_sync', application: app });
+  }
   return app;
 }
 
@@ -801,6 +701,9 @@ export function updateDocumentStatus(
 
   doc.status = status;
   doc.progressPercent = progressPercent;
+  if (status === 'uploading' || status === 'verified') {
+    delete app.autoSubmitSuppressed;
+  }
   if (extra?.fileName !== undefined) doc.fileName = extra.fileName;
   if (extra?.fileSize !== undefined) doc.fileSize = extra.fileSize;
   if (extra?.mimeType !== undefined) doc.mimeType = extra.mimeType;

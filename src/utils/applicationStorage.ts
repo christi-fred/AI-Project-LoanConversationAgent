@@ -14,6 +14,7 @@ export function hasLocalApplicationActivity(app: LoanApplication): boolean {
     return true;
   }
   if (
+    app.vehicleVerification ||
     app.underwriting ||
     app.creditApproval ||
     app.compliance ||
@@ -57,6 +58,7 @@ export function hasLocalApplicationActivity(app: LoanApplication): boolean {
 
   const hasLoan = Boolean(
     loan.loanPurpose.trim() ||
+      (loan.vehicleVin ?? '').trim() ||
       loan.vehicleYear !== null ||
       loan.vehicleMake.trim() ||
       loan.vehicleModel.trim() ||

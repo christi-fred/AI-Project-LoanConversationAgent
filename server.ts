@@ -4,40 +4,50 @@ import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
 import {
+  GeminiUpstreamError,
   broadcastToAllClients,
   createApplication,
+  customerExperienceAgent,
   deleteApplication,
   getApplication,
+  getEvaluationSummary,
+  handleAgentTurn,
   listApplicationSummaries,
   markApplicationAbandoned,
+  processDocumentVerification,
+  recordUserManualPatch,
   registerSseClient,
+  resetEvaluationMetrics,
   restoreApplications,
   resumeApplication,
+  runVehicleVerificationWorkflow,
   saveApplication,
   unregisterSseClient,
   unsubmitApplication,
   updateDocumentStatus,
-} from './server/store.ts';
+} from './server/customerExperienceAgent.ts';
 import {
-  GeminiUpstreamError,
-  handleAgentTurn,
-  processDocumentVerification,
-} from './server/geminiAgent.ts';
-import { runUnderwritingWorkflow } from './server/underwritingAgent.ts';
-import { runCreditApprovalWorkflow } from './server/creditApprovalAgent.ts';
-import { runComplianceWorkflow } from './server/complianceAgent.ts';
-import { runFullDecisionWorkflow } from './server/decisionOrchestrator.ts';
+  runComplianceWorkflow,
+  runCreditApprovalWorkflow,
+  runFullDecisionWorkflow,
+  runUnderwritingWorkflow,
+  underwritingCreditDecisioningAgent,
+} from './server/underwritingCreditDecisioningAgent.ts';
+import {
+  closingProcessingAgent,
+  runClosingProcessingWorkflow,
+  signClosingDocuments,
+} from './server/closingProcessingAgent.ts';
 import {
   getBorrowingGuide,
   getLoanFaqs,
   searchLoanKnowledge,
 } from './server/knowledgeBase.ts';
 import {
-  getEvaluationSummary,
-  recordUserManualPatch,
-  resetEvaluationMetrics,
-} from './server/evaluationTracker.ts';
-import type { DocumentType, LoanApplication } from './src/types/loan.ts';
+  isSubmittedApplication,
+  type DocumentType,
+  type LoanApplication,
+} from './src/types/loan.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const upload = multer({
@@ -58,7 +68,13 @@ async function startServer() {
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      customerExperienceAgent: customerExperienceAgent.meta,
+      underwritingCreditDecisioningAgent:
+        underwritingCreditDecisioningAgent.meta,
+      closingProcessingAgent: closingProcessingAgent.meta,
+    });
   });
 
   // Knowledge base JSON retrieval endpoints
@@ -109,6 +125,19 @@ async function startServer() {
       ? (req.body.applications as LoanApplication[])
       : [];
     const restoredCount = restoreApplications(incoming);
+    for (const appRecord of incoming) {
+      if (appRecord?.id) {
+        const stored = getApplication(appRecord.id);
+        if (stored && !isSubmittedApplication(stored) && stored.status !== 'abandoned') {
+          const detFields =
+            customerExperienceAgent.origination.applyDeterministicChatBackfill(stored);
+          if (detFields.length > 0) {
+            customerExperienceAgent.loanApplication.saveApplication(stored);
+          }
+          customerExperienceAgent.origination.scheduleBackgroundChatBackfill(stored.id);
+        }
+      }
+    }
     const result = listApplicationSummaries({ filter: 'all', query: '' });
     if (restoredCount > 0) {
       broadcastToAllClients({
@@ -125,6 +154,14 @@ async function startServer() {
     if (!application) {
       res.status(404).json({ error: 'Loan application session not found.' });
       return;
+    }
+    if (!isSubmittedApplication(application) && application.status !== 'abandoned') {
+      const detFields =
+        customerExperienceAgent.origination.applyDeterministicChatBackfill(application);
+      if (detFields.length > 0) {
+        customerExperienceAgent.loanApplication.saveApplication(application);
+      }
+      customerExperienceAgent.origination.scheduleBackgroundChatBackfill(application.id);
     }
     res.json({ application });
   });
@@ -148,7 +185,7 @@ async function startServer() {
       res.status(404).json({ error: 'Loan application session not found.' });
       return;
     }
-    if (application.status === 'submitted') {
+    if (isSubmittedApplication(application)) {
       res.status(400).json({ error: 'Submitted applications cannot be edited.' });
       return;
     }
@@ -194,6 +231,20 @@ async function startServer() {
     }
 
     const updated = saveApplication(application);
+    if (
+      updated.metrics.readyToSubmit &&
+      !isSubmittedApplication(updated) &&
+      !updated.autoSubmitSuppressed
+    ) {
+      void customerExperienceAgent.origination
+        .reviewAndAutoSubmitApplication(updated.id, {
+          triggerSource: 'form_update',
+          emitSubmissionChatMessage: true,
+        })
+        .catch((err) => {
+          console.warn('Auto review & submission failed after PATCH:', err);
+        });
+    }
     res.json({ application: updated });
   });
 
@@ -218,7 +269,7 @@ async function startServer() {
       return;
     }
 
-    if (application.status !== 'submitted') {
+    if (!isSubmittedApplication(application)) {
       if (body.personal) {
         application.personal = { ...application.personal, ...body.personal };
       }
@@ -234,6 +285,20 @@ async function startServer() {
     }
 
     const updated = saveApplication(application);
+    if (
+      updated.metrics.readyToSubmit &&
+      !isSubmittedApplication(updated) &&
+      !updated.autoSubmitSuppressed
+    ) {
+      void customerExperienceAgent.origination
+        .reviewAndAutoSubmitApplication(updated.id, {
+          triggerSource: 'form_update',
+          emitSubmissionChatMessage: true,
+        })
+        .catch((err) => {
+          console.warn('Auto review & submission failed after save:', err);
+        });
+    }
     res.json({ application: updated });
   });
 
@@ -271,9 +336,58 @@ async function startServer() {
       return;
     }
     const updated = resumeApplication(application.id) ?? application;
+    if (!isSubmittedApplication(updated) && updated.status !== 'abandoned') {
+      const detFields =
+        customerExperienceAgent.origination.applyDeterministicChatBackfill(updated);
+      if (detFields.length > 0) {
+        customerExperienceAgent.loanApplication.saveApplication(updated);
+      }
+      customerExperienceAgent.origination.scheduleBackgroundChatBackfill(updated.id);
+    }
     const summary = getEvaluationSummary();
     broadcastToAllClients({ type: 'evaluation_sync', summary });
     res.json({ application: updated, summary });
+  });
+
+  // Reconcile any missing application fields from past chat responses
+  app.post('/api/applications/:id/sync-from-chat', async (req, res) => {
+    const application = getApplication(req.params.id);
+    if (!application) {
+      res.status(404).json({ error: 'Loan application session not found.' });
+      return;
+    }
+    try {
+      const updatedFields =
+        await customerExperienceAgent.origination.backfillApplicationDetailsFromChatHistory(
+          application,
+          { force: true }
+        );
+      let latest = getApplication(application.id) ?? application;
+      if (
+        latest.metrics.readyToSubmit &&
+        !isSubmittedApplication(latest) &&
+        !latest.autoSubmitSuppressed
+      ) {
+        const autoResult =
+          await customerExperienceAgent.origination.reviewAndAutoSubmitApplication(
+            latest.id,
+            {
+              triggerSource: 'chat_update',
+              emitSubmissionChatMessage: true,
+            }
+          );
+        if (autoResult) {
+          latest = autoResult.application;
+        }
+      }
+      res.json({ application: latest, updatedFields });
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Unable to sync application details from chat history.';
+      res.status(500).json({ error: message });
+    }
   });
 
   // Real-time Server-Sent Events stream for document status & application sync
@@ -416,7 +530,7 @@ async function startServer() {
       return;
     }
 
-    if (application.status === 'submitted') {
+    if (isSubmittedApplication(application)) {
       res.json({ application });
       return;
     }
@@ -437,32 +551,45 @@ async function startServer() {
       return;
     }
 
-    application.status = 'submitted';
-    application.signatureName = signatureName;
-    application.submittedAt = new Date().toISOString();
-    application.submissionConfirmationCode = `CONF-${application.referenceCode.slice(-4)}-${Math.floor(
-      100000 + Math.random() * 900000
-    )}`;
-
-    application.messages.push({
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      text: `Your loan application (${application.referenceCode}) has been formally submitted under confirmation code ${application.submissionConfirmationCode}. Our Underwriting, Conditions & Compliance (Title, Insurance, Appraisal, KYC, AML/AMC), and Credit Approval agents are now evaluating your verified file and streaming your results live.`,
-      timestamp: new Date().toISOString(),
-    });
-
-    const updated = saveApplication(application);
-    broadcastToAllClients({
-      type: 'evaluation_sync',
-      summary: getEvaluationSummary(),
-    });
+    const updated = customerExperienceAgent.origination.submitLoanApplication(
+      application,
+      signatureName,
+      { appendConfirmationChatMessage: true }
+    );
     res.json({ application: updated });
+  });
 
-    void runFullDecisionWorkflow(application.id, 'submission', {
-      emitChatFollowUp: true,
-    }).catch((err) => {
-      console.warn('Submission decision workflow failed:', err);
-    });
+  // Run or re-run the Vehicle & Collateral Verification Agent (VIN, History, Valuation, Title/Ownership, Odometer, Branded Title)
+  app.post('/api/applications/:id/vehicle-verification', async (req, res) => {
+    const application = getApplication(req.params.id);
+    if (!application) {
+      res.status(404).json({ error: 'Loan application session not found.' });
+      return;
+    }
+
+    try {
+      const vehicleVerification = await runVehicleVerificationWorkflow(
+        application.id,
+        'manual_request',
+        { emitChatFollowUp: true }
+      );
+      const latest = getApplication(application.id) ?? application;
+      res.json({ application: latest, vehicleVerification });
+    } catch (err) {
+      if (err instanceof GeminiUpstreamError) {
+        res.status(err.httpStatus).json({
+          error: err.message,
+          code: err.code,
+          retryable: err.retryable,
+        });
+        return;
+      }
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Unable to run vehicle and collateral verification.';
+      res.status(500).json({ error: message, retryable: false });
+    }
   });
 
   // Run or re-run the Underwriting Agent workflow (pre-check or post-submission)
@@ -560,7 +687,71 @@ async function startServer() {
     }
   });
 
-  // Run full sequential decision pipeline: Underwriting -> Compliance -> Credit Approval
+  // Run or re-run Closing & Processing Agent workflow
+  app.post('/api/applications/:id/closing', async (req, res) => {
+    const application = getApplication(req.params.id);
+    if (!application) {
+      res.status(404).json({ error: 'Loan application session not found.' });
+      return;
+    }
+
+    try {
+      const closing = await runClosingProcessingWorkflow(
+        application.id,
+        'manual_request',
+        { emitChatFollowUp: true }
+      );
+      const latest = getApplication(application.id) ?? application;
+      res.json({ application: latest, closing });
+    } catch (err) {
+      if (err instanceof GeminiUpstreamError) {
+        res.status(err.httpStatus).json({
+          error: err.message,
+          code: err.code,
+          retryable: err.retryable,
+        });
+        return;
+      }
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Unable to run closing and processing workflow.';
+      res.status(500).json({ error: message, retryable: false });
+    }
+  });
+
+  // Customer electronic signature on generated Closing Contract & Loan Agreement
+  app.post('/api/applications/:id/closing/sign', async (req, res) => {
+    const application = getApplication(req.params.id);
+    if (!application) {
+      res.status(404).json({ error: 'Loan application session not found.' });
+      return;
+    }
+
+    const signerName = String(req.body?.signerName ?? '').trim();
+    if (signerName.length < 2) {
+      res.status(400).json({
+        error: 'Please enter your full legal name to sign the closing documents.',
+      });
+      return;
+    }
+
+    try {
+      const closing = await signClosingDocuments(application.id, signerName, {
+        emitChatFollowUp: true,
+      });
+      const latest = getApplication(application.id) ?? application;
+      res.json({ application: latest, closing });
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Unable to record closing document signature.';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  // Run full sequential decision & closing pipeline
   app.post('/api/applications/:id/decision-workflow', async (req, res) => {
     const application = getApplication(req.params.id);
     if (!application) {
