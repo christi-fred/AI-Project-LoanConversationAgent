@@ -2,14 +2,30 @@
 
 Team Members: 1 (Christina Stephen)
 
+# Project Video: 
+
+# Project Link: https://vehicle-financing-personal-agent.ai.studio/
+
+https://github.com/christi-fred/AI-Project-LoanConversationAgent
+
+
 # Project Description: 
-Loan application agent chatbot will create a loan application based on personal, employment, income, loan details collected from customer  to submit a loan application. The agent answers any questions customer may have while creating the application.
+The Auto Loan Application Conversational AI Agent streamlines the end-to-end vehicle financing process by guiding customers through the collection of personal, employment, income, and loan-related information required to complete a loan application. The agent automatically creates and submits the application, routes it to underwriting and compliance review, and supports the progression of approved or conditionally approved applications through the closing and funding stages. Throughout the loan lifecycle, the chatbot provides real-time assistance by answering customer questions, delivering status updates, and facilitating a seamless application experience.
 
-Problem Statement: Loan application process can be lengthy and cumbersome for customers and processing officers leading to incomplete applications with data entry errors, missing documents and duplicate data and data entry errors. Slow application status updates impacts customer experience. Repeated customer questions and manual prescreening reduces operational efficiency for loan processing and underwriting officers.
+The solution supports financing for new and used vehicle purchases, loan refinancing, and existing loan payoff transactions.
 
-Solution: Vehicle Loan Application Chatbot can improve customer experience and operational efficiency by making the process less overwhelming, increase application completion rate, reduce processing time, collect accurate customer information and answer customer questions during the process.
+# Problem Statement: 
+The traditional auto loan application process is often time-consuming and complex for both customers and lending personnel. Customers may abandon applications due to lengthy forms, unclear requirements, or delayed responses. Loan processing teams frequently encounter incomplete applications, data entry errors, duplicate information, and missing documentation, which can slow underwriting and approval decisions.
 
-Proposal: Vibe coding for vehicle loan application chatbot agentic workflow.
+Additionally, limited visibility into application status generates customer inquiries that require manual intervention, while repetitive pre-screening activities and routine support requests reduce the productivity of processing, underwriting, and compliance teams.
+
+# Solution: 
+The Auto Loan Application Conversational AI Agent enhances both customer experience and operational efficiency by providing an intelligent, guided, and automated application process. The chatbot helps customers complete applications accurately, validates information in real time, and ensures that required data and documentation are collected upfront.
+
+By automating application intake, workflow routing, status updates, and common customer inquiries, the solution reduces processing delays, minimizes manual effort, and improves application completion rates. The AI agent also delivers timely assistance throughout the loan journey, enabling faster decision-making, improved customer satisfaction, and increased efficiency for loan processing, underwriting, compliance, and funding teams.
+
+#Proposal: 
+Vibe coding for vehicle loan application chatbot agentic workflow.
 	
 	1) Architecture:
 		Customer
@@ -24,39 +40,29 @@ Proposal: Vibe coding for vehicle loan application chatbot agentic workflow.
 		├── Income Verification
 		├── Credit Score Service
 		├── Vehicle Valuation Service
-		├── Fraud Detection
+		├── Compliance/Fraud Detection
 		├── Loan Decision Engine
-		└── Document Generator
-				   │
-				   ▼
-			  Approval Letter
-			  Loan Contract
-			  Rejection Notice
+		└── Documents upload
+	
 		
-	2) Multi-agent design using Langraph
+	2) Multi-agent design 
 	
 		START
 		  │
 		  ▼
-		Intake Agent
+		Customer Experience Agent
 		  │
 		  ▼
-		Identity Agent
+		Underwriting & Credit Decisioning Agent
 		  │
 		  ▼
-		Credit Agent
+		Closing & Funding Agent
 		  │
 		  ▼
-		Vehicle Agent
+		Servicing & Collections Agent
 		  │
 		  ▼
-		Fraud Agent
-		  │
-		  ▼
-		Decision Agent
-		  │
-		  ▼
-		Offer Agent
+		Loan Completion Agent
 		  │
 		  ▼
 		END
@@ -93,10 +99,12 @@ Proposal: Vibe coding for vehicle loan application chatbot agentic workflow.
 		END
 		
 	4) Set up Conversational Design
-		
-			Greeting -> Personal Information-> Vehicle Information ->.....
+			Phase 1: 
+			Greeting -> Personal Information-> Vehicle Information ->Credrit Decisioning->Underwriting->Closing->End
+			Phase 2: 
+			Greeting -> Personal Information-> Vehicle Information ->Credrit Decisioning->Underwriting->Closing->Service & Collections->Loan Completion->End
 			
-	5) Business rules: Loan evaluation logic
+	5) Business rules: Loan evaluation logic, eligibility criteria, required documents upload 
 		
 	6) Capture Agent States to answer FAQA
 		
