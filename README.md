@@ -2,7 +2,7 @@
 
 Team Members: 1 (Christina Stephen)
 
-# Project Video: 
+# Project Video: https://youtu.be/ryQcd5ljZlY
 
 # Project Link: https://vehicle-financing-personal-agent.ai.studio/
 
